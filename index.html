@@ -356,7 +356,7 @@ table.t{width:100%;border-collapse:collapse;font-size:13px}
 'use strict';
 
 /* ---------- CONFIGURAÇÃO (dados do seu projeto Supabase) ---------- */
-const VERSAO = '1.7 · 09/12/2026';
+const VERSAO = '1.8 · 10/12/2026';
 const CONFIG = {
   SUPABASE_URL: 'https://dsrxrwdmejseboiecpxr.supabase.co',
   SUPABASE_KEY: 'sb_publishable_xvYAhqkqScPH1DR9isleMA_p7kvMFuP',
@@ -570,7 +570,7 @@ function textoValidacao(cal, inst) {
     linhas: [
       `VALIDAÇÃO DA CALIBRAÇÃO · ${CONFIG.EMPRESA} · PR 7.1.5`,
       `Instrumento ${inst.codigo} · Certificado ${cal.certificado || '-'} · Calibrado em ${fmtD(cal.data_calibracao)}${cal.data_validade ? ' · Validade ' + fmtD(cal.data_validade) : ''}`,
-      temCalc ? `Critério: CA >= ET = |EM| + IE  ->  |${fmtNs(cal.em)}| + ${fmtNs(cal.ie || 0)} = ${fmtNs(round(et, 6))} ${u} ${et <= cal.ca + 1e-12 ? '<=' : '>'} CA ${fmtNs(cal.ca)} ${u}  ·  RESULTADO: ${cal.resultado}`
+      temCalc ? `Critério: CA >= ET = |EM| + IE  ->  |${fmtNs(cal.em)}| + ${fmtNs(cal.ie || 0)} = ${fmtNs(round(et, 6))} ${u} ${et <= cal.ca + 1e-12 ? '<=' : '>'} CA ${fmtNs(cal.ca)} ${u}${/Portaria 236/.test(cal.observacoes || '') ? '  (' + cal.observacoes.replace(/ → .*/, '') + ')' : ''}  ·  RESULTADO: ${cal.resultado}`
               : `Avaliação manual (sem critério numérico no PR 7.1.5)  ·  RESULTADO: ${cal.resultado}`,
       `Validado eletronicamente por ${cal.validado_por || S.perfil.nome} em ${fmtDT(cal.validado_em || new Date().toISOString())}`
     ]
@@ -1281,7 +1281,8 @@ PAGES.validacao = async (el, p) => {
       if (r.certificado) $('#vCert', el).value = r.certificado;
       if (r.data) { $('#vData', el).value = r.data; upVal(); }
       const av = avaliar(r) || {}; const pi = av.pior || null;
-      if (pi) { $('#vEM', el).value = fmtNs(pi.err); $('#vIE', el).value = fmtNs(pi.u); }
+      if (pi) { $('#vEM', el).value = fmtNs(av.balanca ? av.em : pi.err); $('#vIE', el).value = fmtNs(av.balanca ? av.ie : pi.u); }
+      if (av.balanca) { $('#vCA', el).value = fmtNs(av.ca); $$('.un', el).forEach(s => s.textContent = '(kg)'); $('#vCAh', el).textContent = av.nota; if (!$('#vObs', el).value) $('#vObs', el).value = av.nota; }
       calc();
       box.innerHTML = pi ? `<div class="alert ok" style="display:block">${ic('check')} <b>Valores lidos automaticamente do PDF</b> — ${r.pontos.length} ponto(s) analisado(s). Confira e clique em <b>Registrar validação</b>.${r.motivo ? `<br><span class="small">${esc(r.motivo)}</span>` : ''}${tabelaPontos(r)}</div>`
         : `<div class="alert warn">${ic('wait')}<div>Leitura automática não concluída: ${esc(r.motivo)}. Digite os valores.</div></div>`;
@@ -1307,7 +1308,7 @@ PAGES.validacao = async (el, p) => {
       const rec = {
         instrumento_id: inst.id, tipo: inst.fornecedor === 'VERIFICAÇÃO INTERNA' ? 'VERIFICACAO_INTERNA' : 'EXTERNA',
         data_calibracao: data, data_validade: $('#vVal', el).value || null, certificado: cert, fornecedor: $('#vForn', el).value || null,
-        em, ie, ca, unidade: unid() || null, resultado, validado_por: S.perfil.nome, validado_em: new Date().toISOString(),
+        em, ie, ca, unidade: (inst.categoria === 'BALANCA' && /Portaria 236/.test($('#vCAh', el).textContent) ? 'kg' : unid()) || null, resultado, validado_por: S.perfil.nome, validado_em: new Date().toISOString(),
         observacoes: $('#vObs', el).value.trim() || null
       };
       // se este certificado já estiver registrado (ex.: importado da planilha), atualiza em vez de duplicar
@@ -1810,6 +1811,14 @@ async function lerCertificado(file, instDica) {
   const pd = [/data\s+(?:da\s+)?calibra[çc][ãa]o\s*:?\s*(\d{2})\/(\d{2})\/(\d{4})/i, /(?:^|\s)calibra[çc][ãa]o\s*:\s*(\d{2})\/(\d{2})\/(\d{4})/im,
     /calibrad[oa]\s+em\s*:?\s*(\d{2})\/(\d{2})\/(\d{4})/i, /\bDATA\s*:\s*(\d{2})\/(\d{2})\/(\d{4})/];
   for (const p of pd) { const m = tudo.match(p); if (m) { r.data = `${m[3]}-${m[2]}-${m[1]}`; break; } }
+  // resolução (divisão "e" da balança): "Resolução: 0,1 kg" ou cabeçalho "... Resolução Un." com os valores na linha de baixo
+  const numFlex = s => { s = s.trim(); return s.includes(',') ? parseFloat(s.replace(/\./g, '').replace(',', '.')) : parseFloat(s); };
+  let mr = tudo.match(/resolu[çc][ãa]o\s*:?\s*(\d+(?:[.,]\d+)?)\s*(kg|g|t)\b/i);
+  if (mr) r.resolucao = { v: numFlex(mr[1]), un: mr[2].toUpperCase() };
+  else {
+    const ih = linhas.findIndex(l => /RESOLUCAO/.test(norm(l.t)) && !/\d/.test(l.t));
+    if (ih >= 0 && linhas[ih + 1]) { const ms = [...linhas[ih + 1].t.matchAll(/(\d+(?:[.,]\d+)?)\s*(kg|g|t)\b/gi)].pop(); if (ms) r.resolucao = { v: numFlex(ms[1]), un: ms[2].toUpperCase() }; }
+  }
   // resultados
   r.pontos = semTexto ? [] : lerTabela(linhas);
   r.pior = r.pontos.reduce((m, p) => !m || p.et > m.et ? p : m, null);
@@ -1819,9 +1828,42 @@ async function lerCertificado(file, instDica) {
     : !r.pontos.length ? 'tabela de resultados não reconhecida — validar manualmente' : '';
   return r;
 }
+/* Portaria INMETRO 236/94 — erro máximo admissível na verificação inicial, em múltiplos de "e" (tabela por classe).
+   Em serviço = 2 × verificação inicial (critério do PR 7.1.5). */
+const EMA_236 = {
+  I: [[50000, 0.5], [200000, 1], [Infinity, 1.5]],
+  II: [[5000, 0.5], [20000, 1], [Infinity, 1.5]],
+  III: [[500, 0.5], [2000, 1], [Infinity, 1.5]],
+  IIII: [[50, 0.5], [200, 1], [Infinity, 1.5]]
+};
+const classeBal = c => { const m = norm(c).match(/\b(IIII|III|II|I|4|3|2|1)\b/); return m ? ({ 1: 'I', 2: 'II', 3: 'III', 4: 'IIII' }[m[1]] || m[1]) : null; };
+const fatorUn = u => ({ T: 1000, KG: 1, G: 0.001 }[(u || '').toUpperCase()] ?? null);
+function avaliarBalanca(r, i) {
+  const cl = classeBal(i.classe);
+  if (!cl) return { manual: true, motivo: 'classe da balança não cadastrada' };
+  if (!r.resolucao || !r.resolucao.v) return { manual: true, motivo: 'resolução (e) não encontrada no certificado' };
+  const fe = fatorUn(r.resolucao.un); const e = r.resolucao.v * fe;   // tudo em kg
+  const pts = r.pontos.filter(p => p.nominal != null && p.nominal > 0).map(p => {
+    const f = fatorUn(p.unid) ?? fe; const m = p.nominal * f, n = m / e;
+    const mult = EMA_236[cl].find(([lim]) => n <= lim)[1];
+    const ema = 2 * mult * e;                       // em serviço
+    const et = (p.err + p.u) * f;
+    return { ...p, emaKg: ema, etKg: et, razao: et / ema, nE: n, mult };
+  });
+  if (!pts.length) return { manual: true, motivo: 'cargas aplicadas não encontradas no certificado' };
+  const pior = pts.reduce((a, p) => !a || p.razao > a.razao ? p : a, null);
+  const ok = pts.every(p => p.etKg <= p.emaKg + 1e-9);
+  const fmt = v => fmtNs(round(v, 4));
+  return {
+    pior, usados: r.pontos.filter(p => pts.some(q => q.linha === p.linha)), em: round(pior.err * (fatorUn(pior.unid) ?? fe), 6), ie: round(pior.u * (fatorUn(pior.unid) ?? fe), 6),
+    ca: round(pior.emaKg, 6), et: round(pior.etKg, 6), unidade: 'kg', resultado: ok ? 'APROVADO' : 'REPROVADO', balanca: true,
+    nota: `Portaria 236/94 · Classe ${cl} · e = ${fmt(e)} kg · ponto de ${fmt(pior.nominal * (fatorUn(pior.unid) ?? fe))} kg (${Math.round(pior.nE)}e) → EMA em serviço = 2 × ${fmtNs(pior.mult)}e = ±${fmt(pior.emaKg)} kg`
+  };
+}
 function avaliar(r) {
   const i = r.inst; if (!i) return null;
   if (!r.pontos.length) return { manual: true, motivo: r.motivo || 'tabela não reconhecida' };
+  if (i.categoria === 'BALANCA') return avaliarBalanca(r, i);
   const uc = normUn(i.criterio_unidade);
   let pts = r.pontos;
   if (i.criterio_ca == null) { const pi = pts.reduce((a, p) => !a || p.et > a.et ? p : a, null); return { manual: true, pior: pi, motivo: 'tipo de instrumento sem CA numérico no PR 7.1.5' + (i.categoria === 'BALANCA' ? ' (balança: Portaria INMETRO 236/94)' : '') }; }
@@ -1845,7 +1887,7 @@ async function registrarValidacaoAuto(r, file, extra = {}) {
     em: av && !av.manual ? av.em : null, ie: av && !av.manual ? av.ie : null, ca: av && !av.manual ? av.ca : null, unidade: av && !av.manual ? av.unidade : null,
     resultado: av && !av.manual ? av.resultado : null,
     validado_por: av && !av.manual ? S.perfil.nome : null, validado_em: av && !av.manual ? new Date().toISOString() : null,
-    observacoes: av && av.manual ? 'Validação manual pendente: ' + (av.motivo || '') : null,
+    observacoes: av && av.manual ? 'Validação manual pendente: ' + (av.motivo || '') : av && av.nota ? av.nota : null,
     detalhes: { leitura_automatica: { arquivo: file.name, pontos: r.pontos.map(p => ({ desc: p.desc, nominal: p.nominal, err: p.err, u: p.u, k: p.k, unid: p.unid, et: p.et })) } }
   };
   const alnum = s => norm(s).replace(/[^A-Z0-9]/g, '');
@@ -1863,9 +1905,9 @@ async function registrarValidacaoAuto(r, file, extra = {}) {
 function tabelaPontos(r) {
   if (!r || !r.pontos || !r.pontos.length) return '';
   const av = avaliar(r) || {}; const alvo = av.pior || r.pior;
-  return `<div class="table-wrap" style="max-height:240px;margin-top:8px"><table class="t"><thead><tr><th>Ponto (lido do PDF)</th><th class="num">Nominal</th><th class="num">|Erro|</th><th class="num">U</th><th class="num">k</th><th class="num">|Erro| + U</th></tr></thead><tbody>
-    ${r.pontos.map(p => `<tr style="${p === alvo ? 'background:var(--yellow-soft);font-weight:600' : av.usados && !av.usados.includes(p) ? 'opacity:.45' : ''}"><td class="small">${esc(p.desc || '—')}</td><td class="num">${p.nominal != null ? fmtNs(p.nominal) : '—'}</td><td class="num">${fmtNs(p.err)}</td><td class="num">${fmtNs(p.u)}</td><td class="num">${p.k != null ? fmtNs(p.k) : '—'}</td><td class="num">${fmtNs(p.et)} ${esc(p.unid || '')}</td></tr>`).join('')}
-  </tbody></table></div><div class="muted small" style="margin-top:4px">Linha destacada = ponto com maior |erro| + U, usado na validação${av.usados && av.usados.length < r.pontos.length ? ' · linhas apagadas = outra escala/unidade, não usadas' : ''}.${av.motivo ? ' <b>' + esc(av.motivo) + '</b>' : ''}</div>`;
+  return `<div class="table-wrap" style="max-height:240px;margin-top:8px"><table class="t"><thead><tr><th>Ponto (lido do PDF)</th><th class="num">Nominal</th><th class="num">|Erro|</th><th class="num">U</th><th class="num">k</th><th class="num">|Erro| + U</th>${av.balanca ? '<th class="num">EMA em serviço</th>' : ''}</tr></thead><tbody>
+    ${r.pontos.map(p => `<tr style="${p === alvo ? 'background:var(--yellow-soft);font-weight:600' : av.usados && !av.usados.includes(p) ? 'opacity:.45' : ''}"><td class="small">${esc(p.desc || '—')}</td><td class="num">${p.nominal != null ? fmtNs(p.nominal) : '—'}</td><td class="num">${fmtNs(p.err)}</td><td class="num">${fmtNs(p.u)}</td><td class="num">${p.k != null ? fmtNs(p.k) : '—'}</td><td class="num">${fmtNs(p.et)} ${esc(p.unid || '')}</td>${av.balanca ? `<td class="num">${(() => { const q = av.usados && av.usados.includes(p) ? avaliarBalanca({ ...r, pontos: [p] }, r.inst) : null; return q && q.pior ? '±' + fmtNs(round(q.pior.emaKg, 4)) + ' kg' : '—'; })()}</td>` : ''}</tr>`).join('')}
+  </tbody></table></div><div class="muted small" style="margin-top:4px">Linha destacada = ponto com maior |erro| + U, usado na validação${av.usados && av.usados.length < r.pontos.length ? ' · linhas apagadas = outra escala/unidade, não usadas' : ''}.${av.motivo ? ' <b>' + esc(av.motivo) + '</b>' : ''}${av.nota ? '<br>' + esc(av.nota) : ''}</div>`;
 }
 
 /* =====================================================================
