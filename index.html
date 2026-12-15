@@ -166,7 +166,7 @@ table.t{width:100%;border-collapse:collapse;font-size:13px}
 .t tbody tr{transition:background .12s}
 .t tbody tr.click{cursor:pointer}
 .t tbody tr:hover{background:var(--accent-soft)}
-.t td.num,.t th.num{text-align:right;font-variant-numeric:tabular-nums}
+.t td.num,.t th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .t input.input{height:30px;padding:0 7px;min-width:64px}
 .empty{padding:40px 20px;text-align:center;color:var(--text-3)}
 .list-count{font-size:12px;color:var(--text-2)}
@@ -356,7 +356,7 @@ table.t{width:100%;border-collapse:collapse;font-size:13px}
 'use strict';
 
 /* ---------- CONFIGURAÇÃO (dados do seu projeto Supabase) ---------- */
-const VERSAO = '1.8 · 10/12/2026';
+const VERSAO = '1.15 · 14/12/2026';
 const CONFIG = {
   SUPABASE_URL: 'https://dsrxrwdmejseboiecpxr.supabase.co',
   SUPABASE_KEY: 'sb_publishable_xvYAhqkqScPH1DR9isleMA_p7kvMFuP',
@@ -432,13 +432,18 @@ function calcProxima(dataISO, meses) {
 }
 const iniciais = n => (n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(p => p[0]).join('').toUpperCase();
 const safeKey = t => norm(t).replace(/[^A-Z0-9._-]+/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '');
+// reconhece o código mesmo escrito com espaço, hífen, ponto ou sem separador (BAL-004 = BAL 004 = BAL004)
+function reCodigo(codigo) {
+  const partes = norm(codigo).match(/[A-Z]+|\d+/g) || [norm(codigo)];
+  return new RegExp('(^|[^A-Z0-9])' + partes.map(p => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[^A-Z0-9]{0,2}') + '($|[^A-Z0-9])');
+}
 const debounce = (fn, ms = 200) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
 const STATUS_CLS = {
   'CALIBRAÇÃO EM DIA': 'b-green', 'VENCE NO MÊS': 'b-orange', 'VENCE NO PRÓXIMO MÊS': 'b-yellow',
   'CALIBRAÇÃO VENCIDA': 'b-red', 'SEM DATA': 'b-gray', 'FORA DE USO': 'b-gray',
   'VERIFICAÇÃO INTERNA': 'b-blue', 'NÃO REQUER CALIBRAÇÃO': 'b-gray',
-  'APROVADO': 'b-green', 'REPROVADO': 'b-red', 'PENDENTE': 'b-orange'
+  'APROVADO': 'b-green', 'REPROVADO': 'b-red', 'PENDENTE': 'b-orange', 'SEM VALIDAÇÃO': 'b-gray', 'SEM REGISTRO': 'b-gray'
 };
 const badge = (t, cls) => t ? `<span class="badge ${cls || STATUS_CLS[t] || 'b-gray'}">${esc(t)}</span>` : '<span class="muted">—</span>';
 const CAT_LBL = { INSTRUMENTO: 'Instrumento', TRENA: 'Trena', BALANCA: 'Balança', CALIBRADOR_FURO: 'Calibrador de furo' };
@@ -507,7 +512,21 @@ async function fetchAll(table, build = q => q, cols = '*') {
   return out;
 }
 async function loadInst() {
-  S.inst = await fetchAll('v_instrumentos', q => q.order('codigo'));
+  const [inst, cals] = await Promise.all([
+    fetchAll('v_instrumentos', q => q.order('codigo')),
+    fetchAll('calibracoes', q => q.order('data_calibracao', { ascending: false }).order('id', { ascending: false }), 'id,instrumento_id,data_calibracao,resultado,observacoes')
+  ]);
+  // status da validação = resultado da calibração mais recente de cada instrumento
+  const atual = new Map();
+  cals.forEach(c => { if (!atual.has(c.instrumento_id)) atual.set(c.instrumento_id, c); });
+  inst.forEach(i => {
+    const c = atual.get(i.id);
+    i.validacao_motivo = c && !c.resultado ? (c.observacoes || '') : '';
+    i.validacao = ['NÃO REQUER CALIBRAÇÃO'].includes(i.status_calibracao) ? null
+      : !c ? 'SEM REGISTRO' : c.resultado ? c.resultado
+      : /pendente|suspeita/i.test(c.observacoes || '') ? 'PENDENTE' : 'SEM VALIDAÇÃO';
+  });
+  S.inst = inst;
   S.instById = new Map(S.inst.map(i => [i.id, i]));
   S.instByCode = new Map(S.inst.map(i => [norm(i.codigo), i]));
   updateBadges();
@@ -570,7 +589,7 @@ function textoValidacao(cal, inst) {
     linhas: [
       `VALIDAÇÃO DA CALIBRAÇÃO · ${CONFIG.EMPRESA} · PR 7.1.5`,
       `Instrumento ${inst.codigo} · Certificado ${cal.certificado || '-'} · Calibrado em ${fmtD(cal.data_calibracao)}${cal.data_validade ? ' · Validade ' + fmtD(cal.data_validade) : ''}`,
-      temCalc ? `Critério: CA >= ET = |EM| + IE  ->  |${fmtNs(cal.em)}| + ${fmtNs(cal.ie || 0)} = ${fmtNs(round(et, 6))} ${u} ${et <= cal.ca + 1e-12 ? '<=' : '>'} CA ${fmtNs(cal.ca)} ${u}${/Portaria 236/.test(cal.observacoes || '') ? '  (' + cal.observacoes.replace(/ → .*/, '') + ')' : ''}  ·  RESULTADO: ${cal.resultado}`
+      temCalc ? `Critério: CA >= ET = |EM| + IE  ->  |${fmtNs(cal.em)}| + ${fmtNs(cal.ie || 0)} = ${fmtNs(round(et, 6))} ${u} ${et <= cal.ca + 1e-12 ? '<=' : '>'} CA ${fmtNs(cal.ca)} ${u}${/Portaria 236/.test(cal.observacoes || '') ? '  (' + cal.observacoes.replace(/ → .*/, '') + ')' : /^Erro relativo/.test(cal.observacoes || '') ? '  (' + cal.observacoes + ')' : ''}  ·  RESULTADO: ${cal.resultado}`
               : `Avaliação manual (sem critério numérico no PR 7.1.5)  ·  RESULTADO: ${cal.resultado}`,
       `Validado eletronicamente por ${cal.validado_por || S.perfil.nome} em ${fmtDT(cal.validado_em || new Date().toISOString())}`
     ]
@@ -582,7 +601,7 @@ async function desenharCarimbo(doc, pg, cal, inst) {
   const { StandardFonts, rgb, degrees } = window.PDFLib;
   // usa a área VISÍVEL da página (CropBox), que pode ser menor ou deslocada em relação à MediaBox
   const cb = pg.getCropBox ? pg.getCropBox() : { x: 0, y: 0, ...pg.getSize() };
-  const W = cb.width, H = cb.height, ox = cb.x, oy = cb.y;
+  let W = cb.width, H = cb.height, ox = cb.x, oy = cb.y;
   const rot = ((pg.getRotation().angle || 0) % 360 + 360) % 360;
   const f = await doc.embedFont(StandardFonts.Helvetica), fb = await doc.embedFont(StandardFonts.HelveticaBold);
   const tv = textoValidacao(cal, inst), linhas = tv.linhas.map(asc);
@@ -595,6 +614,24 @@ async function desenharCarimbo(doc, pg, cal, inst) {
   const lh = size * 1.45, faixa = lh * linhas.length + 8;
   let x0, y0, w, h, ang, tx, ty, dx, dy;
   if (rot === 0) {
+    // PDF que já tem carimbo do portal: volta a página ao tamanho original (o carimbo antigo fica fora da área visível)
+    let orig = null;
+    const kw = String(doc.getKeywords() || '');
+    const mk = kw.match(/PMTL-ORIG:([-\d.]+),([-\d.]+),([-\d.]+),([-\d.]+)/);
+    if (mk) orig = { x: +mk[1], y: +mk[2], w: +mk[3], h: +mk[4] };
+    else if (/^Validado/.test(String(doc.getSubject() || ''))) {
+      const est = W - (7.2 * 1.45 * 4 + 8 + 10);
+      const pad = [595.28, 595, 612, 841.89, 842, 1190.55].find(s => Math.abs(est - s) < 4);
+      if (pad) orig = { x: ox, y: oy, w: pad, h: H };
+    }
+    if (orig) {
+      const mb0 = pg.getMediaBox();
+      pg.setMediaBox(mb0.x, mb0.y, orig.x + orig.w - mb0.x, mb0.height);
+      pg.setCropBox(orig.x, orig.y, orig.w, orig.h);
+      try { pg.setTrimBox(orig.x, orig.y, orig.w, orig.h); pg.setBleedBox(orig.x, orig.y, orig.w, orig.h); pg.setArtBox(orig.x, orig.y, orig.w, orig.h); } catch (e) { }
+      W = orig.w; H = orig.h; ox = orig.x; oy = orig.y;
+    }
+    doc.setKeywords([`PMTL-ORIG:${ox},${oy},${W},${H}`]);
     // alarga a página para a direita e põe o carimbo na faixa nova (não cobre o conteúdo do laboratório)
     const extra = faixa + 10, mb = pg.getMediaBox();
     const dir = Math.max(mb.x + mb.width, ox + W);
@@ -651,7 +688,7 @@ async function carimbarPDF(file, cal, inst) {
 async function anexarPDFCalibracao(inst, cal, file, { carimbar = true } = {}) {
   let blob = file, aviso = null;
   const ehPDF = /pdf$/i.test(file.type) || /\.pdf$/i.test(file.name || '');
-  if (carimbar && ehPDF && cal.resultado && cal.tipo !== 'INTERNA_TRENA' && cal.tipo !== 'INTERNA_FURO') {
+  if (carimbar && ehPDF && cal.resultado && !(cal.detalhes && cal.detalhes.form)) {   // certificados gerados pelo portal já trazem o cálculo
     try { blob = await carimbarPDF(file, cal, inst); }
     catch (e) { console.warn(e); blob = file; aviso = 'Não foi possível carimbar este PDF (arquivo protegido); foi anexado sem o carimbo.'; }
   }
@@ -848,6 +885,7 @@ PAGES.painel = async (el) => {
     ['Calibração vencida', cnt('CALIBRAÇÃO VENCIDA'), 'var(--red)', { st: 'CALIBRAÇÃO VENCIDA' }],
     ['Sem data / fora de uso', cnt('SEM DATA') + cnt('FORA DE USO'), 'var(--text-3)', { st: 'SEM DATA' }]
   ];
+  const semVal = uso.filter(i => ['SEM VALIDAÇÃO', 'PENDENTE'].includes(i.validacao)).length, repVal = uso.filter(i => i.validacao === 'REPROVADO').length;
   const atencao = L.filter(i => ['CALIBRAÇÃO VENCIDA', 'VENCE NO MÊS', 'VENCE NO PRÓXIMO MÊS'].includes(i.status_calibracao))
     .sort((a, b) => (a.data_proxima_cal || '').localeCompare(b.data_proxima_cal || ''));
   // vencimentos dos próximos 12 meses
@@ -867,6 +905,7 @@ PAGES.painel = async (el) => {
     <h1 style="margin:2px 0 0;font-size:26px;letter-spacing:-.03em">${saud}, ${esc(nome)}</h1></div>
     <div style="margin-left:auto" class="badge ${pctDia >= 95 ? 'b-green' : pctDia >= 85 ? 'b-orange' : 'b-red'}">${pctDia}% dos instrumentos em uso com calibração válida</div>
   </div>
+  ${semVal || repVal ? `<div class="alert ${repVal ? 'err' : 'warn'}" style="margin-bottom:16px">${ic('validacao')}<div>${repVal ? `<b>${repVal}</b> instrumento(s) em uso com certificado <b>REPROVADO</b> · <a href="#instrumentos?val=REPROVADO">ver</a> &nbsp; ` : ''}${semVal ? `<b>${semVal}</b> instrumento(s) com certificado ainda <b>sem validação</b> · <a href="#instrumentos?val=SEM VALIDAÇÃO">ver</a>` : ''}</div></div>` : ''}
   <div class="grid g6" style="margin-bottom:16px">${kpis.map(([l, v, c, p]) => `<div class="card kpi" data-go="instrumentos" data-params='${JSON.stringify(p)}'><div class="lbl"><span class="dot" style="background:${c}"></span>${l}</div><div class="val">${v}</div></div>`).join('')}</div>
   <div class="grid g3">
     <div class="card span2" style="margin:0">
@@ -884,10 +923,11 @@ PAGES.painel = async (el) => {
 };
 
 /* =================== CONTROLE DE CALIBRAÇÃO =================== */
-const LIST_STATE = { cat: '', q: '', st: '', sti: '', sort: 'codigo', dir: 1 };
+const LIST_STATE = { cat: '', q: '', st: '', sti: '', val: '', sort: 'codigo', dir: 1 };
 PAGES.instrumentos = async (el, p) => {
   if (p.st !== undefined) LIST_STATE.st = p.st;
   if (p.cat !== undefined) LIST_STATE.cat = p.cat;
+  if (p.val !== undefined) LIST_STATE.val = p.val;
   const stCal = ['CALIBRAÇÃO EM DIA', 'VENCE NO MÊS', 'VENCE NO PRÓXIMO MÊS', 'CALIBRAÇÃO VENCIDA', 'SEM DATA', 'VERIFICAÇÃO INTERNA', 'NÃO REQUER CALIBRAÇÃO', 'FORA DE USO'];
   const stInst = [...new Set([...opc('STATUS_INSTRUMENTO'), ...S.inst.map(i => i.status)])].filter(Boolean).sort();
   el.innerHTML = `
@@ -902,6 +942,7 @@ PAGES.instrumentos = async (el, p) => {
     <div class="toolbar">
       <input class="input grow" id="fQ" placeholder="Filtrar por código, descrição, responsável, RE, fornecedor ou certificado…" value="${esc(LIST_STATE.q)}">
       <select class="input" id="fSt"><option value="">Status da calibração: todos</option>${stCal.map(s => `<option ${LIST_STATE.st === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+      <select class="input" id="fVal"><option value="">Validação: todas</option>${['APROVADO', 'REPROVADO', 'PENDENTE', 'SEM VALIDAÇÃO', 'SEM REGISTRO'].map(s => `<option ${LIST_STATE.val === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
       <select class="input" id="fSti"><option value="">Status do instrumento: todos</option>${stInst.map(s => `<option ${LIST_STATE.sti === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
       <span class="list-count" id="cnt"></span>
     </div>
@@ -910,7 +951,7 @@ PAGES.instrumentos = async (el, p) => {
   const cols = [
     ['codigo', 'Código'], ['descricao', 'Descrição'], ['responsavel', 'Responsável'], ['fornecedor', 'Fornecedor'],
     ['freq_meses', 'Freq.', 'num'], ['data_ultima_cal', 'Última'], ['data_proxima_cal', 'Próxima'], ['dias_para_vencer', 'Dias', 'num'],
-    ['status_calibracao', 'Status'], ['certificado', 'Certificado']
+    ['status_calibracao', 'Status'], ['validacao', 'Validação'], ['certificado', 'Certificado']
   ];
   let rows = [];
   const draw = () => {
@@ -918,6 +959,7 @@ PAGES.instrumentos = async (el, p) => {
     rows = S.inst.filter(i => (!LIST_STATE.cat || i.categoria === LIST_STATE.cat)
       && (!LIST_STATE.st || i.status_calibracao === LIST_STATE.st || (LIST_STATE.st === 'SEM DATA' && i.status_calibracao === 'FORA DE USO'))
       && (!LIST_STATE.sti || i.status === LIST_STATE.sti)
+      && (!LIST_STATE.val || i.validacao === LIST_STATE.val)
       && (!q || [i.codigo, i.descricao, i.responsavel, i.responsavel_re, i.fornecedor, i.certificado, i.marca, i.setor, i.faixa].some(v => norm(v).includes(q))));
     const k = LIST_STATE.sort, d = LIST_STATE.dir;
     rows.sort((a, b) => { const x = a[k], y = b[k]; if (x == null) return 1; if (y == null) return -1; return (typeof x === 'number' ? x - y : String(x).localeCompare(String(y), 'pt-BR', { numeric: true })) * d; });
@@ -933,6 +975,7 @@ PAGES.instrumentos = async (el, p) => {
       <td data-l="Próxima">${fmtD(i.data_proxima_cal)}</td>
       <td data-l="Dias" class="num">${diasTxt(i.dias_para_vencer)}</td>
       <td data-l="Status">${badge(i.status_calibracao)}</td>
+      <td data-l="Validação" title="${esc(i.validacao_motivo || '')}">${i.validacao ? badge(i.validacao) : '<span class="muted">—</span>'}</td>
       <td data-l="Certificado">${i.certificado_arquivo ? `<button class="btn sm" data-act="arquivo" data-path="${esc(i.certificado_arquivo)}">${ic('doc')} ${esc(i.certificado || 'Ver')}</button>` : esc(i.certificado || '—')}</td>
     </tr>`).join('') : `<tr><td colspan="${cols.length}" class="empty">Nenhum instrumento encontrado.</td></tr>`}</tbody>`;
   };
@@ -941,6 +984,7 @@ PAGES.instrumentos = async (el, p) => {
   $('#fQ', el).oninput = debounce(e => { LIST_STATE.q = e.target.value; draw(); }, 150);
   $('#fSt', el).onchange = e => { LIST_STATE.st = e.target.value; draw(); };
   $('#fSti', el).onchange = e => { LIST_STATE.sti = e.target.value; draw(); };
+  $('#fVal', el).onchange = e => { LIST_STATE.val = e.target.value; draw(); };
   $('#tbl', el).addEventListener('click', e => { const th = e.target.closest('th[data-sort]'); if (!th) return; const k = th.dataset.sort; LIST_STATE.dir = LIST_STATE.sort === k ? -LIST_STATE.dir : 1; LIST_STATE.sort = k; draw(); });
   $('#bNovo', el).onclick = () => formInstrumento(null, LIST_STATE.cat || 'INSTRUMENTO');
   $('#bExp', el).onclick = () => exportCSV('controle_calibracao', [
@@ -948,7 +992,7 @@ PAGES.instrumentos = async (el, p) => {
     ['Série', r => r.serie], ['Setor', r => r.setor], ['Responsável', r => r.responsavel], ['RE', r => r.responsavel_re], ['Fornecedor', r => r.fornecedor],
     ['Freq. (meses)', r => r.freq_meses], ['Status do instrumento', r => r.status], ['Última calibração', r => fmtD(r.data_ultima_cal)],
     ['Próxima calibração', r => fmtD(r.data_proxima_cal)], ['Dias para vencer', r => r.dias_para_vencer], ['Status da calibração', r => r.status_calibracao],
-    ['Certificado', r => r.certificado], ['Critério (CA)', r => r.criterio_ca != null ? `${fmtNs(r.criterio_ca)} ${r.criterio_unidade || ''}` : ''], ['Observações', r => r.observacoes]
+    ['Validação', r => r.validacao], ['Motivo (sem validação)', r => r.validacao_motivo], ['Certificado', r => r.certificado], ['Critério (CA)', r => r.criterio_ca != null ? `${fmtNs(r.criterio_ca)} ${r.criterio_unidade || ''}` : ''], ['Observações', r => r.observacoes]
   ], rows);
 };
 
@@ -957,7 +1001,7 @@ async function abrirFicha(id) {
   const i = S.instById.get(id); if (!i) return;
   const m = openModal({ side: true, title: `<span class="code" style="font-size:15px">${esc(i.codigo)}</span>`, body: '<div class="loader"><div class="spin"></div></div>' });
   const [calR, troR] = await Promise.all([
-    sb.from('calibracoes').select('*').eq('instrumento_id', id).order('data_calibracao', { ascending: false }),
+    sb.from('calibracoes').select('*').eq('instrumento_id', id).order('data_calibracao', { ascending: false }).order('id', { ascending: false }),
     i.categoria === 'TRENA' ? sb.from('trocas_trena').select('*').eq('instrumento_id', id).order('data', { ascending: false }) : Promise.resolve({ data: [] })
   ]);
   if (calR.error) return erro(calR.error, 'Histórico');
@@ -1043,6 +1087,8 @@ function resumoValidacao(c, i) {
   return `<div class="card" style="box-shadow:none;padding:0;overflow:hidden">
     ${resultadoBox(est, titulo, formula).replace('class="result', 'style="border-radius:0" class="result')}
     <div style="padding:14px 18px">
+      ${c.observacoes ? `<div class="alert ${c.resultado ? 'info' : 'warn'}" style="margin:0 0 12px">${ic(c.resultado ? 'doc' : 'wait')}<div><b>${c.resultado ? 'Observação' : 'Por que não foi validado'}:</b> ${esc(c.observacoes.replace(/^Validação manual pendente:\s*/, ''))}</div></div>`
+        : !c.resultado && c.arquivo_path ? `<div class="alert warn" style="margin:0 0 12px">${ic('wait')}<div><b>Por que não foi validado:</b> este PDF foi anexado sem leitura automática (enviado por "Anexar PDF" ou antes da validação automática deste tipo de instrumento). Reenvie pelo botão <b>Enviar certificados</b> da tela de validação para o portal ler e validar.</div></div>` : ''}
       <div class="info-grid">
         <div><small>Data da calibração</small><span>${fmtD(c.data_calibracao)}</span></div>
         <div><small>Certificado</small><span>${esc(c.certificado || '—')}</span></div>
@@ -1364,11 +1410,11 @@ function anexarLote() {
     foot: `<span class="muted small" id="lInfo" style="margin-right:auto"></span><button class="btn" data-c>Fechar</button><button class="btn primary" id="lGo" disabled>${ic('check')} Validar e enviar</button>` });
   $('[data-c]', m).onclick = () => m.close();
   const alnum = s => norm(s).replace(/[^A-Z0-9]/g, '');
-  const codes = [...S.inst].sort((a, b) => b.codigo.length - a.codigo.length).map(i => ({ i, re: new RegExp('(^|[^A-Z0-9])' + safeKey(i.codigo).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|[^A-Z0-9])') }));
+  const codes = [...S.inst].sort((a, b) => b.codigo.length - a.codigo.length).map(i => ({ i, re: reCodigo(i.codigo) }));
   let plano = [], cals = null, filtro = '';
   const sit = x => {
     if (x.feito) return x.feito;
-    if (x.modo === 'auto') return x.antigo ? ['certificado antigo (ignorado)', 'b-gray'] : x.av?.manual ? ['registrar e validar manualmente · ' + (x.av.motivo || ''), 'b-orange'] : ['validação automática', 'b-blue'];
+    if (x.modo === 'auto') return x.antigo ? ['certificado antigo (ignorado)', 'b-gray'] : x.av?.manual ? ['registrar e validar manualmente · ' + (x.av.motivo || ''), 'b-orange'] : ['validação automática' + (x.r?.motivo ? ' · ' + x.r.motivo : ''), 'b-blue'];
     if (!x.inst && !x.cal) return ['não reconhecido' + (x.motivo ? ' · ' + x.motivo : ''), 'b-red'];
     if (!x.cal) return ['instrumento sem calibração registrada', 'b-orange'];
     if (x.antigo) return ['certificado antigo (ignorado)', 'b-gray'];
@@ -1411,7 +1457,7 @@ function anexarLote() {
         }
       }
       // reconhecimento pelo nome do arquivo (sem validação)
-      const nk = safeKey(nome.replace(/\.[^.]+$/, '').replace(/[\/\\]/g, ' ')), na = alnum(nome.replace(/\.[^.]+$/, ''));
+      const nk = norm(nome.replace(/\.[^.]+$/, '').replace(/[\/\\_]/g, ' ')), na = alnum(nome.replace(/\.[^.]+$/, ''));
       const ci = codes.find(c => c.re.test(nk)); let inst = ci ? ci.i : (x.r && x.r.inst) || null, cal = null;
       if (inst) { const cs = porInst[inst.id] || []; cal = cs.find(c => c.certificado && alnum(c.certificado).length >= 5 && na.includes(alnum(c.certificado))) || cs[0] || null; }
       else { const hit = certs.find(c => na.includes(c.k)); if (hit) { cal = hit.c; inst = S.instById.get(cal.instrumento_id); } }
@@ -1721,21 +1767,29 @@ async function textoPDF(file) {
   for (let n = 1; n <= doc.numPages; n++) {
     const pg = await doc.getPage(n);
     const tc = await pg.getTextContent();
-    const its = tc.items.filter(i => i.str && i.str.trim()).map(i => ({ s: i.str.trim(), x: i.transform[4], y: i.transform[5] }));
+    const its = tc.items.filter(i => i.str && i.str.trim()).map(i => ({ s: i.str, x: i.transform[4], y: i.transform[5], w: i.width || 0, h: Math.abs(i.transform[0]) || 8 }));
     its.sort((a, b) => b.y - a.y || a.x - b.x);
     const rows = [];
     its.forEach(i => { const r = rows.find(r => Math.abs(r.y - i.y) < 2.5); if (r) r.it.push(i); else rows.push({ y: i.y, it: [i] }); });
-    rows.forEach(r => { r.it.sort((a, b) => a.x - b.x); linhas.push({ pag: n, t: limparLinha(r.it.map(i => i.s).join(' ')) }); });
+    rows.forEach(r => {
+      r.it.sort((a, b) => a.x - b.x);
+      // junta pedaços colados (ex.: "Resolu" + "çã" + "o") sem espaço; separa os afastados
+      let s = '';
+      r.it.forEach((i, k) => { const p = r.it[k - 1]; const gap = p ? i.x - (p.x + p.w) : 99; s += (k === 0 ? '' : (gap > Math.max(0.6, p.h * 0.12) || /\s$/.test(p.s) || /^\s/.test(i.s) ? ' ' : '')) + i.s; });
+      linhas.push({ pag: n, t: limparLinha(s) });
+    });
   }
-  return linhas;
+  // remove o texto do carimbo do portal (PDF que já foi validado antes)
+  return linhas.filter(l => !/VALIDA[ÇC][ÃA]O DA CALIBRA[ÇC][ÃA]O ·|Validado eletronicamente por|^Crit[ée]rio: CA >= ET|^Instrumento \S+ · Certificado/.test(l.t));
 }
 function limparLinha(s) {
   s = s.replace(/\s+/g, ' ');
   s = s.replace(/(?:(?<![\p{L}\d])\p{L} ){2,}\p{L}(?![\p{L}\d])/gu, m => m.replace(/ /g, ''));   // "D A T A" → "DATA"
   s = s.replace(/\b([A-Z]{2,4}) -(\d)/g, '$1-$2');                                          // "GAB -011" → "GAB-011"
+  s = s.replace(/(\d)\s*([.,])\s+(\d)/g, '$1$2$3').replace(/(\d)\s+([.,])(\d)/g, '$1$2$3');   // "0 ,029" → "0,029"
   return s.trim();
 }
-const UNIDADES = /(?<![\p{L}])(mm\/m|mm|µm|um|kgf|kg|g|N|HRC|HRB|HRA|HRS|HV|HB|[°º]C|%|dB|rpm|pH|L\/min)(?![\p{L}])/giu;
+const UNIDADES = /(?<![\p{L}])(mm\/m|mm|µm|um|mL|µL|uL|kgf|kg|g|N|HRC|HRB|HRA|HRS|HV|HB|[°º]C|%|dB|rpm|pH|L\/min)(?![\p{L}])/giu;
 const normUn = u => (u || '').toUpperCase().replace('º', '°').replace('UM', 'µM').replace(/^KGF$/, 'KG');
 function lerTabela(linhas) {
   const iRes = linhas.findIndex(l => /RESULTADOS?\b/i.test(norm(l.t)) && !/TABELA DE RESULTADOS\.?$|NA TABELA|APRESENTADOS/i.test(norm(l.t)));
@@ -1743,30 +1797,46 @@ function lerTabela(linhas) {
   // separador decimal do documento (vírgula ou ponto)
   const txt = alvo.map(l => l.t).join(' ');
   const virg = (txt.match(/\d,\d/g) || []).length, pto = (txt.match(/\d\.\d/g) || []).length;
-  const decPonto = pto > virg;
+  const decPonto = virg === 0 && pto > 0;   // vírgula decimal presente → ponto é separador de milhar (ex.: 6.000 Kg e 0,289 Kg)
   const numDoc = s => { s = s.replace(/[−–]/, '-'); s = decPonto ? s.replace(/,/g, '') : s.replace(/\.(?=\d{3}(\D|$))/g, '').replace(',', '.'); const v = parseFloat(s); return isNaN(v) ? null : v; };
-  const pontos = []; let secao = '', unid = '', uDepoisK = false, temK = null;
+  const pontos = []; let secao = '', unid = '', uDepoisK = false, temK = null, neffDepoisK = false;
   for (const l of alvo) {
     const T = norm(l.t);
     const ms = l.t.match(/TABELA\s+DE\s+RESULTADOS?\s*[-–:]\s*(.+)/i) || l.t.match(/^Faixa\s*:\s*(.+)/i);
     if (ms) { secao = ms[1].trim(); const un = [...ms[1].matchAll(UNIDADES)].pop(); if (un) unid = normUn(un[1]); continue; }
     // cabeçalho com K e U: descobre se a coluna U vem depois do k (ex.: Metrus "Erro K Veff U")
     if (/FONE|FAX|TEL[.:]|CEP\b|E-?MAIL|SITE|WWW\.|^RUA |^AV[.:]? |AVENIDA|PAGINA \d/.test(T)) continue;   // rodapé/cabeçalho do laboratório
-    if (!/\d/.test(l.t) && /ERRO|CORRECAO|INCERTEZA|(^|\s)U(\s|$)/.test(T)) {
+    // cabeçalho da tabela: só conta se tiver pelo menos 3 nomes de coluna (ignora legendas soltas como "Error")
+    const colunas = (T.match(/(^|\s)(VC|VI|VR|V\.V\.|ERRO|ERROR|CORRECAO|INCERTEZA|U|K|NEFF|VEFF|N EFF|NOMINAL|MEDIDO|PADRAO|INSTRUMENTO|INDICACAO)(?=\s|$)/g) || []).length;
+    if (!/\d/.test(l.t) && colunas >= 3) {
       temK = /(^|\s)K(\s|$)|NEFF|VEFF|N EFF/.test(T);
-      if (temK && /(^|\s)U(\s|$)/.test(T)) uDepoisK = T.search(/(^|\s)U(\s|$)/) > T.search(/(^|\s)K(\s|$)/);
+      const pk = T.search(/(^|\s)K(\s|$)/), pu = T.search(/(^|\s)U(\s|$)/), pn = T.search(/NEFF|VEFF|N EFF/);
+      uDepoisK = temK && pu >= 0 && pk >= 0 && pu > pk;
+      neffDepoisK = temK && pk >= 0 && pn > pk;
     }
     if (!/\d/.test(l.t)) { const un = [...l.t.matchAll(UNIDADES)].pop(); if (un) unid = normUn(un[1]); continue; }
     if (/\d{1,2}\/\d{1,2}\/\d{2,4}|[a-z]{3,}\/\d{4}|\bn\.\s*\d|N[º°]\s*\d|^\s*\d+\s*-\s*\D/i.test(l.t)) continue;   // datas, nº, títulos
-    const toks = l.t.match(/[-−–]?\d+(?:[.,]\d+)*/g); if (!toks) continue;
+    let lt = l.t, angular = false;
+    // "-0° 13'" / "240° 30'" / "0° 5' 30\"" → graus decimais (ex.: -0,216667)
+    lt = lt.replace(/([-−–]?)\s*(\d+)\s*°\s*(?:(\d+(?:[.,]\d+)?)\s*['’′])?\s*(?:(\d+(?:[.,]\d+)?)\s*(?:["”″]|''))?/g, (m, sg, g, mi, se) => {
+      angular = true;
+      const v = (+g) + (mi ? parseFloat(mi.replace(',', '.')) / 60 : 0) + (se ? parseFloat(se.replace(',', '.')) / 3600 : 0);
+      const s = (sg ? '-' : '') + v.toFixed(6);
+      return ' ' + (decPonto ? s : s.replace('.', ',')) + ' ';
+    });
+    const toks = lt.match(/[-−–]?\d+(?:[.,]\d+)*/g); if (!toks) continue;
     const nums = toks.map(numDoc).filter(v => v != null);
     if (nums.length < 3) continue;
     const unLinha = [...l.t.matchAll(UNIDADES)].pop();
-    const unidP = unLinha ? normUn(unLinha[1]) : unid;
+    const unidP = angular ? '°' : unLinha ? normUn(unLinha[1]) : unid;
     let err = null, u = null, k = null, nominal = null;
     // k = fator de abrangência (1,6 a 3,6) entre os dois últimos números
     let kIdx = -1;
-    if (temK !== false) for (const i of [nums.length - 1, nums.length - 2]) if (i >= 1 && nums[i] >= 1.6 && nums[i] <= 3.6) { kIdx = i; break; }
+    if (temK !== false && neffDepoisK && !uDepoisK) {
+      // "... U k neff": se a linha termina em ∞ o k é o último número; senão o último número é o neff
+      const i = /(∞|infinito)[^\d]*$/i.test(l.t) ? nums.length - 1 : nums.length - 2;
+      if (i >= 1 && nums[i] >= 1.6 && nums[i] <= 6) kIdx = i;
+    } else if (temK !== false) for (const i of [nums.length - 1, nums.length - 2]) if (i >= 1 && nums[i] >= 1.6 && nums[i] <= 3.6) { kIdx = i; break; }
     if (kIdx >= 1 && uDepoisK && kIdx + 1 < nums.length) { k = nums[kIdx]; u = nums[kIdx + 1]; err = nums[kIdx - 1]; if (kIdx >= 3) nominal = nums[0]; }
     else if (kIdx >= 2) {
       k = nums[kIdx]; u = nums[kIdx - 1];
@@ -1777,12 +1847,13 @@ function lerTabela(linhas) {
       // sem coluna k: ... | ERRO | U  — aceita só se o erro bater com a diferença entre duas colunas (ex.: Victor, GM)
       const e = nums[nums.length - 2], uu = nums[nums.length - 1], ant = nums.slice(0, -2);
       let okDif = false;
-      for (let i = 0; i < ant.length; i++) for (let j = i + 1; j < ant.length; j++) { const d = Math.abs(ant[i] - ant[j]); if (Math.abs(d - Math.abs(e)) <= Math.max(0.0015, Math.abs(e) * 0.02)) okDif = true; }
+      for (let i = 0; i < ant.length; i++) for (let j = i + 1; j < ant.length; j++) { const d = Math.abs(ant[i] - ant[j]); if (Math.abs(d - Math.abs(e)) <= Math.max(0.0001, Math.abs(e) * 0.02)) okDif = true; }
       if (okDif) { err = e; u = uu; nominal = nums[0]; }
     }
     if (err == null || u == null) continue;
-    const item = l.t.replace(/[-−–]?\d+(?:[.,]\d+)*/g, '').replace(UNIDADES, '').replace(/[∞\s]+|Infinito|\+\/-/gi, ' ').replace(/\s+/g, ' ').trim();
-    pontos.push({ linha: l.t, desc: [secao, item].filter(Boolean).join(' · '), nominal, err: Math.abs(err), u: Math.abs(u), k, unid: unidP, et: round(Math.abs(err) + Math.abs(u), 6) });
+    const item = l.t.replace(/[-−–]?\d+(?:[.,]\d+)*/g, '').replace(/[°'’′"”″]/g, '').replace(UNIDADES, '').replace(/[∞\s]+|Infinito|\+\/-/gi, ' ').replace(/\s+/g, ' ').trim();
+    const suspeito = nominal != null && Math.abs(nominal) > 0 && (Math.abs(u) > Math.abs(nominal) * 0.2 || Math.abs(err) > Math.abs(nominal) * 0.5);
+    pontos.push({ linha: l.t, desc: [secao, item].filter(Boolean).join(' · '), nominal, err: Math.abs(err), u: Math.abs(u), k, unid: unidP, et: round(Math.abs(err) + Math.abs(u), 6), suspeito });
   }
   return pontos;
 }
@@ -1795,29 +1866,43 @@ async function lerCertificado(file, instDica) {
   const semTexto = tudo.replace(/\s/g, '').length < 80;
   // instrumento: linha de identificação → texto todo → nome do arquivo → instrumento escolhido
   const cands = [...S.inst].sort((a, b) => b.codigo.length - a.codigo.length);
-  const re = c => new RegExp('(^|[^A-Z0-9])' + safeKey(c).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|[^A-Z0-9])');
-  const linhaId = linhas.find(l => /IDENTIFICA|ATIVO|PATRIM|PECA|TAG\b|CODIGO/.test(norm(l.t)) && cands.some(i => re(i.codigo).test(safeKey(l.t))));
-  const tk = safeKey(tudo.replace(/\n/g, ' '));
-  r.inst = (linhaId && cands.find(i => re(i.codigo).test(safeKey(linhaId.t)))) || (!semTexto && cands.find(i => safeKey(i.codigo).length >= 5 && re(i.codigo).test(tk))) || null;
-  if (!r.inst) { const nk = safeKey(nomeArq.replace(/[\/\\]/g, ' ')); r.inst = cands.find(i => re(i.codigo).test(nk)) || instDica || null; }
+  const res = new Map(cands.map(i => [i.id, reCodigo(i.codigo)]));
+  const acha = txt => { const T = norm(txt); return cands.find(i => res.get(i.id).test(T)); };
+  const linhaId = linhas.find(l => /IDENTIFICA|ATIVO|PATRIM|PECA|TAG\b|CODIGO/.test(norm(l.t)) && acha(l.t));
+  const tudoN = norm(tudo.replace(/\n/g, ' '));
+  r.inst = (linhaId && acha(linhaId.t)) || (!semTexto && cands.find(i => norm(i.codigo).replace(/[^A-Z0-9]/g, '').length >= 5 && res.get(i.id).test(tudoN))) || null;
+  if (!r.inst) r.inst = acha(nomeArq.replace(/[\/\\_]/g, ' ')) || instDica || null;
   // nº do certificado
   const pc = [/\bn\.\s*[º°o]?\s*(\d{2}-\d{4,7}\/\d{2})\b/i,
-    /CERTIFICADO\s+DE\s+(?:CALIBRA[ÇC][ÃA]O|CONFORMIDADE|VERIFICA[ÇC][ÃA]O)\s*(?:N[º°o]?\.?\s*)?:?\s*([A-Z]?\d[A-Z0-9.\-\/]{2,})/i,
+    /CERTIFICADO\s+DE\s+(?:CALIBRA[ÇC][ÃA]O|CONFORMIDADE|VERIFICA[ÇC][ÃA]O)(?:\s+INTERNA)?\s*(?:N[º°o]?\.?\s*)?:?\s*([A-Z]{0,3}\d[A-Z0-9.\-\/]{2,})/i,
     /RELAT[ÓO]RIO\s*(?:N[º°o]?\.?)?\s*:?\s*(\d{3,}[A-Z0-9.\-\/]*)/i,
     /certificado[^\n]{0,20}?n[º°o.]\s*:?\s*([A-Z0-9][A-Z0-9.\-\/]{3,})/i];
   for (const p of pc) { const m = tudo.match(p); if (m) { r.certificado = m[1].replace(/[.,;]$/, ''); break; } }
-  if (!r.certificado) { const m = nomeArq.match(/CERT(?:IFICADO)?\.?[\s_-]*(?:N[º°O]?\.?)?[\s_-]*([A-Z0-9][A-Z0-9.\-\/]{2,}?)(?=[\s_]|$)/i); if (m) r.certificado = m[1].replace(/[.,;]$/, ''); }
+  if (!r.certificado) { const m = nomeArq.match(/CERT(?:IFICADO)?S?\.?[\s_-]*(?:N[º°O]?\.?)?[\s_-]*([A-Z]{0,4}\d[A-Z0-9.\-\/]{1,}?)(?=[\s_]|$)/i); if (m) r.certificado = m[1].replace(/[.,;]$/, ''); }
   // data da calibração
-  const pd = [/data\s+(?:da\s+)?calibra[çc][ãa]o\s*:?\s*(\d{2})\/(\d{2})\/(\d{4})/i, /(?:^|\s)calibra[çc][ãa]o\s*:\s*(\d{2})\/(\d{2})\/(\d{4})/im,
+  const pd = [/data\s+(?:d[ae]\s+)?calibra[çc][ãa]o\s*:?\s*(\d{2})\/(\d{2})\/(\d{4})/i, /(?:^|\s)calibra[çc][ãa]o\s*:\s*(\d{2})\/(\d{2})\/(\d{4})/im,
     /calibrad[oa]\s+em\s*:?\s*(\d{2})\/(\d{2})\/(\d{4})/i, /\bDATA\s*:\s*(\d{2})\/(\d{2})\/(\d{4})/];
   for (const p of pd) { const m = tudo.match(p); if (m) { r.data = `${m[3]}-${m[2]}-${m[1]}`; break; } }
+  if (!r.data) {   // certificado com só mês/ano (ex.: "Data da calibração: 04/26")
+    const m = tudo.match(/data\s+(?:d[ae]\s+)?calibra[çc][ãa]o\s*:?\s*(\d{1,2})\/(\d{2}|\d{4})(?![\/\d])/i);
+    if (m) {
+      const mm = m[1].padStart(2, '0'), yy = m[2].length === 2 ? '20' + m[2] : m[2];
+      const ult = r.inst && r.inst.data_ultima_cal;
+      r.data = ult && ult.startsWith(`${yy}-${mm}`) ? ult : `${yy}-${mm}-${String(new Date(Date.UTC(+yy, +mm, 0)).getUTCDate()).padStart(2, '0')}`;
+      r.dataSoMes = true;
+    }
+  }
   // resolução (divisão "e" da balança): "Resolução: 0,1 kg" ou cabeçalho "... Resolução Un." com os valores na linha de baixo
-  const numFlex = s => { s = s.trim(); return s.includes(',') ? parseFloat(s.replace(/\./g, '').replace(',', '.')) : parseFloat(s); };
+  const numFlex = s => { s = s.trim(); return s.includes(',') ? parseFloat(s.replace(/\./g, '').replace(',', '.')) : /^\d{1,3}(\.\d{3})+$/.test(s) && /\d,\d/.test(tudo) ? parseFloat(s.replace(/\./g, '')) : parseFloat(s); };
   let mr = tudo.match(/resolu[çc][ãa]o\s*:?\s*(\d+(?:[.,]\d+)?)\s*(kg|g|t)\b/i);
   if (mr) r.resolucao = { v: numFlex(mr[1]), un: mr[2].toUpperCase() };
   else {
-    const ih = linhas.findIndex(l => /RESOLUCAO/.test(norm(l.t)) && !/\d/.test(l.t));
-    if (ih >= 0 && linhas[ih + 1]) { const ms = [...linhas[ih + 1].t.matchAll(/(\d+(?:[.,]\d+)?)\s*(kg|g|t)\b/gi)].pop(); if (ms) r.resolucao = { v: numFlex(ms[1]), un: ms[2].toUpperCase() }; }
+    const ih = linhas.findIndex(l => /RESOLUCAO/.test(norm(l.t)));
+    if (ih >= 0) {
+      const resto = linhas[ih].t.replace(/^.*?resolu[çc][ãa]o/i, '') + ' ' + (linhas[ih + 1] ? linhas[ih + 1].t : '');
+      const ms = [...resto.matchAll(/(\d+(?:[.,]\d+)?)\s*(kg|g|t)\b/gi)].pop();
+      if (ms) r.resolucao = { v: numFlex(ms[1]), un: ms[2].toUpperCase() };
+    }
   }
   // resultados
   r.pontos = semTexto ? [] : lerTabela(linhas);
@@ -1825,7 +1910,7 @@ async function lerCertificado(file, instDica) {
   r.ok = !!(r.inst && r.certificado && r.data);
   r.motivo = semTexto ? 'PDF escaneado (sem texto) — validar manualmente'
     : !r.inst ? 'instrumento não identificado' : !r.certificado ? 'nº do certificado não encontrado' : !r.data ? 'data da calibração não encontrada'
-    : !r.pontos.length ? 'tabela de resultados não reconhecida — validar manualmente' : '';
+    : !r.pontos.length ? 'tabela de resultados não reconhecida — validar manualmente' : r.dataSoMes ? 'data no certificado só com mês/ano — confira o dia' : '';
   return r;
 }
 /* Portaria INMETRO 236/94 — erro máximo admissível na verificação inicial, em múltiplos de "e" (tabela por classe).
@@ -1852,6 +1937,7 @@ function avaliarBalanca(r, i) {
   });
   if (!pts.length) return { manual: true, motivo: 'cargas aplicadas não encontradas no certificado' };
   const pior = pts.reduce((a, p) => !a || p.razao > a.razao ? p : a, null);
+  if (pts.some(p => p.suspeito) || pior.razao > 4) return { manual: true, pior, usados: r.pontos.filter(p => pts.some(q => q.linha === p.linha)), motivo: 'leitura suspeita do PDF (valores fora do esperado para a carga) — confira e valide manualmente' };
   const ok = pts.every(p => p.etKg <= p.emaKg + 1e-9);
   const fmt = v => fmtNs(round(v, 4));
   return {
@@ -1865,7 +1951,15 @@ function avaliar(r) {
   if (!r.pontos.length) return { manual: true, motivo: r.motivo || 'tabela não reconhecida' };
   if (i.categoria === 'BALANCA') return avaliarBalanca(r, i);
   const uc = normUn(i.criterio_unidade);
-  let pts = r.pontos;
+  let pts = r.pontos, nota = '';
+  if (uc === '%' && pts.some(p => p.unid && p.unid !== '%' && p.nominal)) {
+    // ex.: vidraria (CA 5 %) com certificado em mL → (|erro| + U) / volume nominal × 100
+    const un = pts.find(p => p.unid && p.unid !== '%').unid;
+    pts = pts.filter(p => p.nominal && p.unid !== '%').map(p => ({ ...p, errAbs: p.err, uAbs: p.u, err: round(p.err / Math.abs(p.nominal) * 100, 6), u: round(p.u / Math.abs(p.nominal) * 100, 6), et: round((p.err + p.u) / Math.abs(p.nominal) * 100, 6), unid: '%' }));
+    const pi = pts.reduce((a, p) => !a || p.et > a.et ? p : a, null);
+    const unTxt = un.toLowerCase() === 'ml' ? 'mL' : un;
+    nota = `Erro relativo ao nominal: (|${fmtNs(pi.errAbs)}| + ${fmtNs(pi.uAbs)}) ${unTxt} / ${fmtNs(pi.nominal)} ${unTxt} = ${fmtNs(round(pi.et, 4))} %`;
+  }
   if (i.criterio_ca == null) { const pi = pts.reduce((a, p) => !a || p.et > a.et ? p : a, null); return { manual: true, pior: pi, motivo: 'tipo de instrumento sem CA numérico no PR 7.1.5' + (i.categoria === 'BALANCA' ? ' (balança: Portaria INMETRO 236/94)' : '') }; }
   if (uc && pts.some(p => p.unid)) {
     const m = pts.filter(p => p.unid === uc);
@@ -1875,13 +1969,14 @@ function avaliar(r) {
   const pior = pts.reduce((a, p) => !a || p.et > a.et ? p : a, null);
   if (i.criterio_ca == null) return { manual: true, pior, motivo: 'tipo de instrumento sem CA numérico no PR 7.1.5' };
   const ca = i.criterio_ca, et = pior.et;
-  return { pior, usados: pts, em: pior.err, ie: pior.u, ca, et, resultado: et <= ca + 1e-12 ? 'APROVADO' : 'REPROVADO', unidade: i.criterio_unidade || 'mm' };
+  if (pts.some(p => p.suspeito) || et > ca * 10) return { manual: true, pior, usados: pts, motivo: 'leitura suspeita do PDF (valores fora do esperado) — confira e valide manualmente' };
+  return { pior, usados: nota ? r.pontos.filter(p => pts.some(q => q.linha === p.linha)) : pts, em: pior.err, ie: pior.u, ca, et, resultado: et <= ca + 1e-12 ? 'APROVADO' : 'REPROVADO', unidade: i.criterio_unidade || 'mm', nota: nota || undefined };
 }
 // grava a validação (atualiza se o certificado já existir) e anexa o PDF carimbado
 async function registrarValidacaoAuto(r, file, extra = {}) {
   const i = r.inst, av = avaliar(r);
   const rec = {
-    instrumento_id: i.id, tipo: i.fornecedor === 'VERIFICAÇÃO INTERNA' ? 'VERIFICACAO_INTERNA' : 'EXTERNA',
+    instrumento_id: i.id, tipo: i.categoria === 'TRENA' ? 'INTERNA_TRENA' : i.categoria === 'CALIBRADOR_FURO' ? 'INTERNA_FURO' : i.fornecedor === 'VERIFICAÇÃO INTERNA' ? 'VERIFICACAO_INTERNA' : 'EXTERNA',
     data_calibracao: r.data, data_validade: calcProxima(r.data, i.freq_meses), certificado: r.certificado,
     fornecedor: extra.fornecedor || (i.fornecedor !== 'VERIFICAÇÃO INTERNA' ? i.fornecedor : null),
     em: av && !av.manual ? av.em : null, ie: av && !av.manual ? av.ie : null, ca: av && !av.manual ? av.ca : null, unidade: av && !av.manual ? av.unidade : null,
@@ -1905,8 +2000,8 @@ async function registrarValidacaoAuto(r, file, extra = {}) {
 function tabelaPontos(r) {
   if (!r || !r.pontos || !r.pontos.length) return '';
   const av = avaliar(r) || {}; const alvo = av.pior || r.pior;
-  return `<div class="table-wrap" style="max-height:240px;margin-top:8px"><table class="t"><thead><tr><th>Ponto (lido do PDF)</th><th class="num">Nominal</th><th class="num">|Erro|</th><th class="num">U</th><th class="num">k</th><th class="num">|Erro| + U</th>${av.balanca ? '<th class="num">EMA em serviço</th>' : ''}</tr></thead><tbody>
-    ${r.pontos.map(p => `<tr style="${p === alvo ? 'background:var(--yellow-soft);font-weight:600' : av.usados && !av.usados.includes(p) ? 'opacity:.45' : ''}"><td class="small">${esc(p.desc || '—')}</td><td class="num">${p.nominal != null ? fmtNs(p.nominal) : '—'}</td><td class="num">${fmtNs(p.err)}</td><td class="num">${fmtNs(p.u)}</td><td class="num">${p.k != null ? fmtNs(p.k) : '—'}</td><td class="num">${fmtNs(p.et)} ${esc(p.unid || '')}</td>${av.balanca ? `<td class="num">${(() => { const q = av.usados && av.usados.includes(p) ? avaliarBalanca({ ...r, pontos: [p] }, r.inst) : null; return q && q.pior ? '±' + fmtNs(round(q.pior.emaKg, 4)) + ' kg' : '—'; })()}</td>` : ''}</tr>`).join('')}
+  return `<div class="table-wrap" style="max-height:240px;margin-top:8px"><table class="t"><thead><tr><th>Ponto (lido do PDF)</th><th class="num">Nominal</th><th class="num">|Erro|</th><th class="num">U</th><th class="num">k</th><th class="num">|Erro| + U</th>${av.balanca ? '<th class="num">EMA em serviço · uso do limite</th>' : ''}</tr></thead><tbody>
+    ${r.pontos.map(p => `<tr style="${p === alvo ? 'background:var(--yellow-soft);font-weight:600' : av.usados && !av.usados.includes(p) ? 'opacity:.45' : ''}"><td class="small">${esc(p.desc || '—')}</td><td class="num">${p.nominal != null ? fmtNs(p.nominal) : '—'}</td><td class="num">${fmtNs(p.err)}</td><td class="num">${fmtNs(p.u)}</td><td class="num">${p.k != null ? fmtNs(p.k) : '—'}</td><td class="num">${fmtNs(p.et)} ${esc(p.unid || '')}</td>${av.balanca ? `<td class="num">${(() => { const q = av.usados && av.usados.includes(p) ? avaliarBalanca({ ...r, pontos: [p] }, r.inst) : null; return q && q.pior ? '±' + fmtNs(round(q.pior.emaKg, 4)) + ' kg · ' + Math.round(q.pior.razao * 100) + '%' : '—'; })()}</td>` : ''}</tr>`).join('')}
   </tbody></table></div><div class="muted small" style="margin-top:4px">Linha destacada = ponto com maior |erro| + U, usado na validação${av.usados && av.usados.length < r.pontos.length ? ' · linhas apagadas = outra escala/unidade, não usadas' : ''}.${av.motivo ? ' <b>' + esc(av.motivo) + '</b>' : ''}${av.nota ? '<br>' + esc(av.nota) : ''}</div>`;
 }
 
