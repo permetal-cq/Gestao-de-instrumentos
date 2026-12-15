@@ -359,7 +359,7 @@ table.t{width:100%;border-collapse:collapse;font-size:13px}
 'use strict';
 
 /* ---------- CONFIGURAÇÃO (dados do seu projeto Supabase) ---------- */
-const VERSAO = '1.20 · 15/12/2026';
+const VERSAO = '1.24 · 15/12/2026';
 const CONFIG = {
   SUPABASE_URL: 'https://dsrxrwdmejseboiecpxr.supabase.co',
   SUPABASE_KEY: 'sb_publishable_xvYAhqkqScPH1DR9isleMA_p7kvMFuP',
@@ -367,6 +367,7 @@ const CONFIG = {
   ENDERECO: 'Rodovia Anhanguera KM 298 + 193 metros, s/n° - Cravinhos - SP',
   FORM_CERT_TRENA: 'F-QA.106 REV00',
   FORM_CERT_FURO: 'IT 7.1.5 CQ 03 REV00',
+  FORMULARIO: 'F-QA.10 · REV02',
   FORNECEDOR_INTERNO: 'PERMETAL S.A.',
   LOCAL_CAL: 'LABORATÓRIO DO C.Q.'
 };
@@ -592,7 +593,7 @@ function textoValidacao(cal, inst) {
     linhas: [
       `VALIDAÇÃO DA CALIBRAÇÃO · ${CONFIG.EMPRESA} · PR 7.1.5`,
       `Instrumento ${inst.codigo} · Certificado ${cal.certificado || '-'} · Calibrado em ${fmtD(cal.data_calibracao)}${cal.data_validade ? ' · Validade ' + fmtD(cal.data_validade) : ''}`,
-      temCalc ? `Critério: CA >= ET = |EM| + IE  ->  |${fmtNs(cal.em)}| + ${fmtNs(cal.ie || 0)} = ${fmtNs(round(et, 6))} ${u} ${et <= cal.ca + 1e-12 ? '<=' : '>'} CA ${fmtNs(cal.ca)} ${u}${/Portaria 236/.test(cal.observacoes || '') ? '  (' + cal.observacoes.replace(/ → .*/, '') + ')' : /^Erro relativo/.test(cal.observacoes || '') ? '  (' + cal.observacoes + ')' : ''}  ·  RESULTADO: ${cal.resultado}`
+      temCalc ? `Critério: CA >= ET = |EM| + IE  ->  |${fmtNs(cal.em)}| + ${fmtNs(cal.ie || 0)} = ${fmtNs(round(et, 6))} ${u} ${et <= cal.ca + 1e-12 ? '<=' : '>'} CA ${fmtNs(cal.ca)} ${u}${/Portaria (236|157)/.test(cal.observacoes || '') ? '  (' + cal.observacoes.replace(/ → .*/, '') + ')' : /^(Erro relativo|Critério duplo)/.test(cal.observacoes || '') ? '  (' + cal.observacoes + ')' : ''}  ·  RESULTADO: ${cal.resultado}`
               : `Avaliação manual (sem critério numérico no PR 7.1.5)  ·  RESULTADO: ${cal.resultado}`,
       `Validado eletronicamente por ${cal.validado_por || S.perfil.nome} em ${fmtDT(cal.validado_em || new Date().toISOString())}`
     ]
@@ -1357,7 +1358,7 @@ PAGES.validacao = async (el, p) => {
       const rec = {
         instrumento_id: inst.id, tipo: inst.categoria === 'TRENA' ? 'INTERNA_TRENA' : inst.categoria === 'CALIBRADOR_FURO' ? 'INTERNA_FURO' : inst.fornecedor === 'VERIFICAÇÃO INTERNA' ? 'VERIFICACAO_INTERNA' : 'EXTERNA',
         data_calibracao: data, data_validade: $('#vVal', el).value || null, certificado: cert, fornecedor: $('#vForn', el).value || null,
-        em, ie, ca, unidade: (inst.categoria === 'BALANCA' && /Portaria 236/.test($('#vCAh', el).textContent) ? 'kg' : unid()) || null, resultado, validado_por: S.perfil.nome, validado_em: new Date().toISOString(),
+        em, ie, ca, unidade: (inst.categoria === 'BALANCA' && /Portaria (236|157)/.test($('#vCAh', el).textContent) ? 'kg' : unid()) || null, resultado, validado_por: S.perfil.nome, validado_em: new Date().toISOString(),
         observacoes: $('#vObs', el).value.trim() || null
       };
       // se este certificado já estiver registrado (ex.: importado da planilha), atualiza em vez de duplicar
@@ -1918,13 +1919,13 @@ async function lerCertificado(file, instDica) {
     : !r.pontos.length ? 'tabela de resultados não reconhecida — validar manualmente' : r.dataSoMes ? 'data no certificado só com mês/ano — confira o dia' : '';
   return r;
 }
-/* Portaria INMETRO 236/94 — erro máximo admissível na verificação inicial, em múltiplos de "e" (tabela por classe).
-   Em serviço = 2 × verificação inicial (critério do PR 7.1.5). */
-const EMA_236 = {
-  I: [[50000, 0.5], [200000, 1], [Infinity, 1.5]],
-  II: [[5000, 0.5], [20000, 1], [Infinity, 1.5]],
-  III: [[500, 0.5], [2000, 1], [Infinity, 1.5]],
-  IIII: [[50, 0.5], [200, 1], [Infinity, 1.5]]
+/* Portaria INMETRO 157/2022 (revogou a 236/94) — Tabela 5, coluna "Verificação": erro máximo admissível em múltiplos de "e".
+   Critério do PR 7.1.5 (revisado): usar a coluna Verificação, sem dobrar. */
+const EMA_157 = {
+  I: [[50000, 1], [200000, 2], [Infinity, 2]],
+  II: [[5000, 1], [20000, 2], [Infinity, 2]],
+  III: [[500, 1], [2000, 2], [Infinity, 2]],
+  IIII: [[50, 1], [200, 2], [Infinity, 2]]
 };
 const classeBal = c => { const m = norm(c).match(/\b(IIII|III|II|I|4|3|2|1)\b/); return m ? ({ 1: 'I', 2: 'II', 3: 'III', 4: 'IIII' }[m[1]] || m[1]) : null; };
 const fatorUn = u => ({ T: 1000, KG: 1, G: 0.001 }[(u || '').toUpperCase()] ?? null);
@@ -1935,8 +1936,8 @@ function avaliarBalanca(r, i) {
   const fe = fatorUn(r.resolucao.un); const e = r.resolucao.v * fe;   // tudo em kg
   const pts = r.pontos.filter(p => p.nominal != null && p.nominal > 0).map(p => {
     const f = fatorUn(p.unid) ?? fe; const m = p.nominal * f, n = m / e;
-    const mult = EMA_236[cl].find(([lim]) => n <= lim)[1];
-    const ema = 2 * mult * e;                       // em serviço
+    const mult = EMA_157[cl].find(([lim]) => n <= lim)[1];
+    const ema = mult * e;                           // coluna Verificação da Tabela 5
     const et = (p.err + p.u) * f;
     return { ...p, emaKg: ema, etKg: et, razao: et / ema, nE: n, mult };
   });
@@ -1948,7 +1949,7 @@ function avaliarBalanca(r, i) {
   return {
     pior, usados: r.pontos.filter(p => pts.some(q => q.linha === p.linha)), em: round(pior.err * (fatorUn(pior.unid) ?? fe), 6), ie: round(pior.u * (fatorUn(pior.unid) ?? fe), 6),
     ca: round(pior.emaKg, 6), et: round(pior.etKg, 6), unidade: 'kg', resultado: ok ? 'APROVADO' : 'REPROVADO', balanca: true,
-    nota: `Portaria 236/94 · Classe ${cl} · e = ${fmt(e)} kg · ponto de ${fmt(pior.nominal * (fatorUn(pior.unid) ?? fe))} kg (${Math.round(pior.nE)}e) → EMA em serviço = 2 × ${fmtNs(pior.mult)}e = ±${fmt(pior.emaKg)} kg`
+    nota: `Portaria 157/2022 · Tabela 5 (Verificação) · Classe ${cl} · e = ${fmt(e)} kg · ponto de ${fmt(pior.nominal * (fatorUn(pior.unid) ?? fe))} kg (${Math.round(pior.nE)}e) → EMA = ±${nDec(pior.mult, 1)}e = ±${fmt(pior.emaKg)} kg`
   };
 }
 function avaliar(r) {
@@ -1965,14 +1966,29 @@ function avaliar(r) {
     const unTxt = un.toLowerCase() === 'ml' ? 'mL' : un;
     nota = `Erro relativo ao nominal: (|${fmtNs(pi.errAbs)}| + ${fmtNs(pi.uAbs)}) ${unTxt} / ${fmtNs(pi.nominal)} ${unTxt} = ${fmtNs(round(pi.et, 4))} %`;
   }
-  if (i.criterio_ca == null) { const pi = pts.reduce((a, p) => !a || p.et > a.et ? p : a, null); return { manual: true, pior: pi, motivo: 'tipo de instrumento sem CA numérico no PR 7.1.5' + (i.categoria === 'BALANCA' ? ' (balança: Portaria INMETRO 236/94)' : '') }; }
-  if (uc && pts.some(p => p.unid)) {
+  if (i.criterio_ca == null) { const pi = pts.reduce((a, p) => !a || p.et > a.et ? p : a, null); return { manual: true, pior: pi, motivo: 'tipo de instrumento sem CA numérico no PR 7.1.5' + (i.categoria === 'BALANCA' ? ' (balança: Portaria INMETRO 157/2022)' : '') }; }
+  const duplo = (String(i.criterio_texto || '').match(/(\d+(?:[.,]\d+)?)\s*(mm|°|º)/gi) || []).length >= 2;
+  if (uc && !duplo && pts.some(p => p.unid)) {
     const m = pts.filter(p => p.unid === uc);
     if (m.length) pts = m;
     else if (pts.every(p => p.unid)) { const pi = pts.reduce((a, p) => !a || p.et > a.et ? p : a, null); return { manual: true, pior: pi, motivo: `o critério é em ${i.criterio_unidade}, mas o certificado traz ${[...new Set(pts.map(p => p.unid))].join(', ')}` }; }
   }
   const pior = pts.reduce((a, p) => !a || p.et > a.et ? p : a, null);
   if (i.criterio_ca == null) return { manual: true, pior, motivo: 'tipo de instrumento sem CA numérico no PR 7.1.5' };
+  // critério duplo (ex.: calibrador de solda — "Medidas gerais: 0,50 mm / Medidas angulares: 1°"): cada ponto contra o CA da sua unidade
+  const cas = {};
+  for (const m of String(i.criterio_texto || '').matchAll(/(\d+(?:[.,]\d+)?)\s*(mm|°|º)/gi)) cas[normUn(m[2]) === 'º' ? '°' : normUn(m[2])] = parseFloat(m[1].replace(',', '.'));
+  if (Object.keys(cas).length >= 2) {
+    const ptsD = r.pontos.filter(p => cas[p.unid || 'MM'] != null).map(p => ({ ...p, caP: cas[p.unid || 'MM'], razao: p.et / cas[p.unid || 'MM'] }));
+    if (ptsD.length) {
+      const pd = ptsD.reduce((a, p) => !a || p.razao > a.razao ? p : a, null);
+      const unP = pd.unid === '°' ? '°' : 'mm';
+      if (ptsD.some(p => p.suspeito) || pd.razao > 10) return { manual: true, pior: pd, usados: ptsD.map(p => r.pontos.find(q => q.linha === p.linha)), motivo: 'leitura suspeita do PDF (valores fora do esperado) — confira e valide manualmente' };
+      return { pior: r.pontos.find(q => q.linha === pd.linha), usados: r.pontos.filter(q => ptsD.some(p => p.linha === q.linha)), em: pd.err, ie: pd.u, ca: pd.caP, et: pd.et,
+        resultado: ptsD.every(p => p.et <= p.caP + 1e-9) ? 'APROVADO' : 'REPROVADO', unidade: unP,
+        nota: `Critério duplo (PR 7.1.5): lineares ≤ ${fmtNs(cas.MM)} mm · angulares ≤ ${fmtNs(cas['°'])}° · ponto mais crítico: ${unP === '°' ? 'angular' : 'linear'} (${Math.round(pd.razao * 100)}% do limite)` };
+    }
+  }
   const ca = i.criterio_ca, et = pior.et;
   if (pts.some(p => p.suspeito) || et > ca * 10) return { manual: true, pior, usados: pts, motivo: 'leitura suspeita do PDF (valores fora do esperado) — confira e valide manualmente' };
   return { pior, usados: nota ? r.pontos.filter(p => pts.some(q => q.linha === p.linha)) : pts, em: pior.err, ie: pior.u, ca, et, resultado: et <= ca + 1e-12 ? 'APROVADO' : 'REPROVADO', unidade: i.criterio_unidade || 'mm', nota: nota || undefined };
@@ -2005,7 +2021,7 @@ async function registrarValidacaoAuto(r, file, extra = {}) {
 function tabelaPontos(r) {
   if (!r || !r.pontos || !r.pontos.length) return '';
   const av = avaliar(r) || {}; const alvo = av.pior || r.pior;
-  return `<div class="table-wrap" style="max-height:240px;margin-top:8px"><table class="t"><thead><tr><th>Ponto (lido do PDF)</th><th class="num">Nominal</th><th class="num">|Erro|</th><th class="num">U</th><th class="num">k</th><th class="num">|Erro| + U</th>${av.balanca ? '<th class="num">EMA em serviço · uso do limite</th>' : ''}</tr></thead><tbody>
+  return `<div class="table-wrap" style="max-height:240px;margin-top:8px"><table class="t"><thead><tr><th>Ponto (lido do PDF)</th><th class="num">Nominal</th><th class="num">|Erro|</th><th class="num">U</th><th class="num">k</th><th class="num">|Erro| + U</th>${av.balanca ? '<th class="num">EMA (157/2022) · uso do limite</th>' : ''}</tr></thead><tbody>
     ${r.pontos.map(p => `<tr style="${p === alvo ? 'background:var(--yellow-soft);font-weight:600' : av.usados && !av.usados.includes(p) ? 'opacity:.45' : ''}"><td class="small">${esc(p.desc || '—')}</td><td class="num">${p.nominal != null ? fmtNs(p.nominal) : '—'}</td><td class="num">${fmtNs(p.err)}</td><td class="num">${fmtNs(p.u)}</td><td class="num">${p.k != null ? fmtNs(p.k) : '—'}</td><td class="num">${fmtNs(p.et)} ${esc(p.unid || '')}</td>${av.balanca ? `<td class="num">${(() => { const q = av.usados && av.usados.includes(p) ? avaliarBalanca({ ...r, pontos: [p] }, r.inst) : null; return q && q.pior ? '±' + fmtNs(round(q.pior.emaKg, 4)) + ' kg · ' + Math.round(q.pior.razao * 100) + '%' : '—'; })()}</td>` : ''}</tr>`).join('')}
   </tbody></table></div><div class="muted small" style="margin-top:4px">Linha destacada = ponto com maior |erro| + U, usado na validação${av.usados && av.usados.length < r.pontos.length ? ' · linhas apagadas = outra escala/unidade, não usadas' : ''}.${av.motivo ? ' <b>' + esc(av.motivo) + '</b>' : ''}${av.nota ? '<br>' + esc(av.nota) : ''}</div>`;
 }
@@ -2424,7 +2440,7 @@ function certFuro(f) {
 
 /* ---------- INICIALIZAÇÃO ---------- */
 setupGlobalSearch();
-$('#verLogin').textContent = 'Versão ' + VERSAO; $('#verSide').textContent = 'Versão ' + VERSAO;
+$('#verLogin').textContent = 'Versão ' + VERSAO; $('#verSide').innerHTML = `<span style="font-weight:600;color:var(--text-2)">${CONFIG.FORMULARIO}</span><br>Versão ${VERSAO}`;
 sb.auth.getSession().then(({ data }) => iniciar(data.session));
 sb.auth.onAuthStateChange((ev, session) => { if (ev === 'SIGNED_OUT') iniciar(null); });
 
