@@ -241,6 +241,9 @@ table.t{width:100%;border-collapse:collapse;font-size:13px}
 .cert td,.cert th{border:1px solid #000;padding:2px 5px;text-align:left;vertical-align:top}
 .cert th{background:#f2f2f2;font-size:9px}
 .cert .c{text-align:center}
+.cert.compacto{font-size:8.8px;line-height:1.2}
+.cert.compacto td,.cert.compacto th{padding:1.5px 4px}
+.cert.compacto h4{margin:5px 0 2px}
 .cert .ok{font-weight:700}
 .cert .rp{font-weight:700;color:#c00}
 .cert .foot{display:flex;justify-content:space-between;margin-top:6px;font-size:9.5px;border-top:1px solid #000;padding-top:4px}
@@ -356,7 +359,7 @@ table.t{width:100%;border-collapse:collapse;font-size:13px}
 'use strict';
 
 /* ---------- CONFIGURAÇÃO (dados do seu projeto Supabase) ---------- */
-const VERSAO = '1.15 · 14/12/2026';
+const VERSAO = '1.20 · 15/12/2026';
 const CONFIG = {
   SUPABASE_URL: 'https://dsrxrwdmejseboiecpxr.supabase.co',
   SUPABASE_KEY: 'sb_publishable_xvYAhqkqScPH1DR9isleMA_p7kvMFuP',
@@ -514,7 +517,7 @@ async function fetchAll(table, build = q => q, cols = '*') {
 async function loadInst() {
   const [inst, cals] = await Promise.all([
     fetchAll('v_instrumentos', q => q.order('codigo')),
-    fetchAll('calibracoes', q => q.order('data_calibracao', { ascending: false }).order('id', { ascending: false }), 'id,instrumento_id,data_calibracao,resultado,observacoes')
+    fetchAll('calibracoes', q => q.order('data_calibracao', { ascending: false }).order('validado_em', { ascending: false, nullsFirst: false }).order('id', { ascending: false }), 'id,instrumento_id,data_calibracao,resultado,observacoes,validado_em')
   ]);
   // status da validação = resultado da calibração mais recente de cada instrumento
   const atual = new Map();
@@ -1001,7 +1004,7 @@ async function abrirFicha(id) {
   const i = S.instById.get(id); if (!i) return;
   const m = openModal({ side: true, title: `<span class="code" style="font-size:15px">${esc(i.codigo)}</span>`, body: '<div class="loader"><div class="spin"></div></div>' });
   const [calR, troR] = await Promise.all([
-    sb.from('calibracoes').select('*').eq('instrumento_id', id).order('data_calibracao', { ascending: false }).order('id', { ascending: false }),
+    sb.from('calibracoes').select('*').eq('instrumento_id', id).order('data_calibracao', { ascending: false }).order('validado_em', { ascending: false, nullsFirst: false }).order('id', { ascending: false }),
     i.categoria === 'TRENA' ? sb.from('trocas_trena').select('*').eq('instrumento_id', id).order('data', { ascending: false }) : Promise.resolve({ data: [] })
   ]);
   if (calR.error) return erro(calR.error, 'Histórico');
@@ -1023,7 +1026,8 @@ async function abrirFicha(id) {
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:18px">
       ${i.certificado_arquivo ? `<button class="btn primary" data-act="arquivo" data-path="${esc(i.certificado_arquivo)}">${ic('doc')} Ver certificado</button>` : ''}
-      <button class="btn" data-go="${rotaCal}" data-params='${JSON.stringify({ id: i.id })}'>${ic('validacao')} ${i.categoria === 'TRENA' || i.categoria === 'CALIBRADOR_FURO' ? 'Calibrar' : 'Validar certificado'}</button>
+      ${i.categoria === 'TRENA' || i.categoria === 'CALIBRADOR_FURO' ? `<button class="btn" data-go="${rotaCal}" data-params='${JSON.stringify({ id: i.id })}'>${ic(i.categoria === 'TRENA' ? 'trenas' : 'furos')} Calibrar</button>` : ''}
+      <button class="btn" data-go="validacao" data-params='${JSON.stringify({ id: i.id })}'>${ic('validacao')} Validar certificado</button>
       ${i.categoria === 'TRENA' ? `<button class="btn" id="fTroca">${ic('trocas')} Troca / entrega</button>` : ''}
       <button class="btn" id="fEdit">${ic('edit')} Editar</button>
       <button class="btn danger" id="fDel">${ic('trash')}</button>
@@ -1076,7 +1080,7 @@ async function abrirFicha(id) {
 function resumoValidacao(c, i) {
   if (!c) return `<div class="card" style="box-shadow:none"><div class="empty" style="padding:20px">Nenhuma calibração registrada.</div></div>`;
   const u = c.unidade || i.criterio_unidade || '';
-  const interna = c.tipo === 'INTERNA_TRENA' || c.tipo === 'INTERNA_FURO';
+  const interna = !!(c.detalhes && c.detalhes.form);   // certificado gerado pelo próprio portal
   const temCalc = c.em != null && c.ca != null && (c.ie != null || interna);
   const et = temCalc ? Math.abs(c.em) + (c.ie || 0) : null;
   const est = c.resultado === 'APROVADO' ? 'ok' : c.resultado === 'REPROVADO' ? 'nok' : 'wait';
@@ -1103,7 +1107,7 @@ function resumoValidacao(c, i) {
         ${c.arquivo_path ? `<button class="btn" data-act="arquivo" data-path="${esc(c.arquivo_path)}">${ic('doc')} Abrir PDF</button>` : ''}
         ${!interna ? `<button class="btn ${c.arquivo_path ? '' : 'primary'}" data-anexar="${c.id}">${ic('upload')} ${c.arquivo_path ? 'Substituir PDF' : 'Anexar PDF'}</button>` : ''}
         ${c.detalhes && c.detalhes.form ? `<button class="btn" data-recert="${c.id}">${ic('print')} Gerar PDF novamente</button>` : ''}
-        ${!temCalc && !interna ? `<button class="btn" data-go="${rota}" data-params='${JSON.stringify({ id: i.id })}'>${ic('validacao')} Validar com EM + IE</button>` : ''}
+        ${!temCalc && !interna ? `<button class="btn" data-go="validacao" data-params='${JSON.stringify({ id: i.id })}'>${ic('validacao')} Validar com EM + IE</button>` : ''}
         <button class="btn ghost danger" data-delcal="${c.id}" title="Excluir este registro">${ic('trash')}</button>
       </div>
     </div></div>`;
@@ -1227,9 +1231,8 @@ function resultadoBox(estado, titulo, formula) {
 }
 PAGES.validacao = async (el, p) => {
   const pend = S.inst.filter(i => i.status === 'EM CALIBRAÇÃO' || ['CALIBRAÇÃO VENCIDA', 'VENCE NO MÊS'].includes(i.status_calibracao))
-    .filter(i => !['TRENA', 'CALIBRADOR_FURO'].includes(i.categoria))
     .sort((a, b) => (a.data_proxima_cal || '').localeCompare(b.data_proxima_cal || ''));
-  el.innerHTML = `${dlInst('dlInst', i => i.categoria !== 'TRENA' && i.categoria !== 'CALIBRADOR_FURO')}
+  el.innerHTML = `${dlInst('dlInst')}
   <div class="grid g3">
     <div class="card span2" style="margin:0">
       <div class="card-head"><h3>${ic('validacao')} Validar certificado de calibração</h3><div class="right"><span class="tag" style="font-family:var(--mono)">CA ≥ ET = |EM| + IE</span></div></div>
@@ -1352,7 +1355,7 @@ PAGES.validacao = async (el, p) => {
     const btn = $('#vSave', el); busy(btn, true, 'Registrando');
     try {
       const rec = {
-        instrumento_id: inst.id, tipo: inst.fornecedor === 'VERIFICAÇÃO INTERNA' ? 'VERIFICACAO_INTERNA' : 'EXTERNA',
+        instrumento_id: inst.id, tipo: inst.categoria === 'TRENA' ? 'INTERNA_TRENA' : inst.categoria === 'CALIBRADOR_FURO' ? 'INTERNA_FURO' : inst.fornecedor === 'VERIFICAÇÃO INTERNA' ? 'VERIFICACAO_INTERNA' : 'EXTERNA',
         data_calibracao: data, data_validade: $('#vVal', el).value || null, certificado: cert, fornecedor: $('#vForn', el).value || null,
         em, ie, ca, unidade: (inst.categoria === 'BALANCA' && /Portaria 236/.test($('#vCAh', el).textContent) ? 'kg' : unid()) || null, resultado, validado_por: S.perfil.nome, validado_em: new Date().toISOString(),
         observacoes: $('#vObs', el).value.trim() || null
@@ -1438,7 +1441,7 @@ function anexarLote() {
     files = [...files].filter(f => /\.(pdf|png|jpe?g)$/i.test(f.name));
     if (!files.length) return toast('Nenhum PDF ou imagem encontrado.', 'err');
     $('#lGo', m).disabled = true; $('#lFilt', m).classList.remove('hidden');
-    if (!cals) { try { cals = await fetchAll('calibracoes', q => q.order('data_calibracao', { ascending: false }).order('id', { ascending: false }), 'id,instrumento_id,data_calibracao,certificado,arquivo_path'); } catch (e) { return erro(e, 'Calibrações'); } }
+    if (!cals) { try { cals = await fetchAll('calibracoes', q => q.order('data_calibracao', { ascending: false }).order('validado_em', { ascending: false, nullsFirst: false }).order('id', { ascending: false }), 'id,instrumento_id,data_calibracao,certificado,arquivo_path,validado_em'); } catch (e) { return erro(e, 'Calibrações'); } }
     const porInst = {}; cals.forEach(c => (porInst[c.instrumento_id] ||= []).push(c));
     const certs = cals.filter(c => c.certificado && alnum(c.certificado).length >= 5).map(c => ({ c, k: alnum(c.certificado) })).sort((a, b) => b.k.length - a.k.length);
     plano = [];
@@ -1799,7 +1802,7 @@ function lerTabela(linhas) {
   const virg = (txt.match(/\d,\d/g) || []).length, pto = (txt.match(/\d\.\d/g) || []).length;
   const decPonto = virg === 0 && pto > 0;   // vírgula decimal presente → ponto é separador de milhar (ex.: 6.000 Kg e 0,289 Kg)
   const numDoc = s => { s = s.replace(/[−–]/, '-'); s = decPonto ? s.replace(/,/g, '') : s.replace(/\.(?=\d{3}(\D|$))/g, '').replace(',', '.'); const v = parseFloat(s); return isNaN(v) ? null : v; };
-  const pontos = []; let secao = '', unid = '', uDepoisK = false, temK = null, neffDepoisK = false;
+  const pontos = []; let secao = '', unid = '', uDepoisK = false, temK = null, neffDepoisK = false, soErro = false;
   for (const l of alvo) {
     const T = norm(l.t);
     const ms = l.t.match(/TABELA\s+DE\s+RESULTADOS?\s*[-–:]\s*(.+)/i) || l.t.match(/^Faixa\s*:\s*(.+)/i);
@@ -1813,10 +1816,11 @@ function lerTabela(linhas) {
       const pk = T.search(/(^|\s)K(\s|$)/), pu = T.search(/(^|\s)U(\s|$)/), pn = T.search(/NEFF|VEFF|N EFF/);
       uDepoisK = temK && pu >= 0 && pk >= 0 && pu > pk;
       neffDepoisK = temK && pk >= 0 && pn > pk;
+      soErro = /(^|\s)(ERRO|ERROR|CORRECAO)(\s|$)/.test(T) && !/NOMINAL|MEDIDO|(^|\s)(VC|VI|VR)(\s|$)|ENCONTRADO|INDICA|PADRAO|CARGA|V\.V\./.test(T);
     }
     if (!/\d/.test(l.t)) { const un = [...l.t.matchAll(UNIDADES)].pop(); if (un) unid = normUn(un[1]); continue; }
     if (/\d{1,2}\/\d{1,2}\/\d{2,4}|[a-z]{3,}\/\d{4}|\bn\.\s*\d|N[º°]\s*\d|^\s*\d+\s*-\s*\D/i.test(l.t)) continue;   // datas, nº, títulos
-    let lt = l.t, angular = false;
+    let lt = l.t.replace(/\([^()]*\p{L}[^()]*\)/gu, ' '), angular = false;
     // "-0° 13'" / "240° 30'" / "0° 5' 30\"" → graus decimais (ex.: -0,216667)
     lt = lt.replace(/([-−–]?)\s*(\d+)\s*°\s*(?:(\d+(?:[.,]\d+)?)\s*['’′])?\s*(?:(\d+(?:[.,]\d+)?)\s*(?:["”″]|''))?/g, (m, sg, g, mi, se) => {
       angular = true;
@@ -1840,7 +1844,8 @@ function lerTabela(linhas) {
     if (kIdx >= 1 && uDepoisK && kIdx + 1 < nums.length) { k = nums[kIdx]; u = nums[kIdx + 1]; err = nums[kIdx - 1]; if (kIdx >= 3) nominal = nums[0]; }
     else if (kIdx >= 2) {
       k = nums[kIdx]; u = nums[kIdx - 1];
-      if (kIdx === 2) err = nums[0];                       // ERRO | U | k
+      if (soErro) err = nums[kIdx - 2];                  // ITEM | ERRO | U | k
+      else if (kIdx === 2) err = nums[0];                       // ERRO | U | k
       else if (kIdx === 3) { err = round(nums[1] - nums[0], 6); nominal = nums[0]; } // NOMINAL | MEDIDO | U | k
       else { err = nums[kIdx - 2]; nominal = nums[0]; }    // NOMINAL | MEDIDO | CORREÇÃO/ERRO | U | k
     } else if (nums.length >= 4) {
@@ -2028,6 +2033,8 @@ async function pdfBlob(html) {
     }).from(box.firstElementChild).outputPdf('blob');
   } finally { box.remove(); }
 }
+// "20,0 ± 1,0 °C" (certificados antigos sem tolerância saem só com a temperatura)
+const tempTxt = f => { const tt = nDec(num(f.temp), 1) || esc(f.temp || ''), tl = f.tempTol != null && f.tempTol !== '' ? nDec(num(f.tempTol), 1) : null; return tl ? `${tt} ± ${tl} °C` : `${tt} °C`; };
 const LOGO = () => ($('.login-logo') || {}).src || '';
 const n3 = v => v == null || isNaN(v) ? '' : Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 3, useGrouping: false });
 const nDec = (v, d) => v == null || isNaN(v) ? '' : Number(v).toLocaleString('pt-BR', { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -2057,6 +2064,10 @@ function perfisOptions(sel) { return S.perfis.filter(p => p.ativo).map(p => `<op
 const PONTOS_TRENA = [91, 182, 273, 364, 455, 546, 637, 728, 819, 910, 1000];
 const U_PONTOS_PADRAO = [0.060, 0.060, 0.060, 0.060, 0.061, 0.061, 0.062, 0.062, 0.065, 0.065, 0.065];
 const CA_TRENA = 0.6;
+const U_ACIMA_1000 = 0.065;   // incerteza dos pontos a partir de 1000 mm
+const capTrena = i => { const m = String((i && (i.faixa || i.descricao)) || '').match(/(\d+(?:[.,]\d+)?)\s*M\b/i); return m ? Math.round(parseFloat(m[1].replace(',', '.'))) * 1000 : 5000; };
+const pontosTrena = cap => [...PONTOS_TRENA.map((c, k) => ({ c, u: U_PONTOS_PADRAO[k], trecho: '0 – 1000' })),
+  ...Array.from({ length: Math.max(0, Math.floor(cap / 1000) - 1) }, (_, k) => { const c = (k + 2) * 1000; return { c, u: U_ACIMA_1000, trecho: `${c - 1000} – ${c}` }; })];
 
 PAGES.trenas = async (el, p) => {
   const pad = S.inst.filter(i => i.categoria === 'INSTRUMENTO' && /REGUA|LUPA/.test(norm(i.descricao)));
@@ -2079,8 +2090,9 @@ PAGES.trenas = async (el, p) => {
       <div class="field"><label>Frequência (meses)</label><input class="input" type="number" id="tFreq" value="6" min="1"></div>
       <div class="field"><label>Validade da calibração</label><input class="input" type="date" id="tVal"></div>
       <div class="field"><label>Local de calibração</label><input class="input" id="tLocal" value="${esc(CONFIG.LOCAL_CAL)}"></div>
-      <div class="field"><label>Temperatura do local (°C)</label><input class="input num" id="tTemp" value="20" inputmode="decimal"></div>
+      <div class="field"><label>Temperatura do local (°C)</label><div style="display:flex;gap:6px;align-items:center"><input class="input num" id="tTemp" value="20,0" inputmode="decimal"><span class="muted">±</span><input class="input num" id="tTol" value="1,0" inputmode="decimal" style="max-width:80px" title="Tolerância (°C)"></div></div>
       <div class="field"><label>Valor de uma divisão (mm)</label><input class="input num" id="tDiv" value="1,0"></div>
+      <div class="field"><label>Capacidade da trena (mm)</label><select class="input" id="tCap">${[3000, 5000, 8000, 10000].map(c => `<option value="${c}" ${c === 5000 ? 'selected' : ''}>${c / 1000} m (até ${c.toLocaleString('pt-BR')} mm)</option>`).join('')}</select><div class="hint">Acima de 1000 mm: trechos de 1000 mm até a capacidade, U = 0,065 mm</div></div>
     </div></div>
     <div class="card" style="margin:0"><h3>Padrões utilizados <span class="sub">IT 5.1.3 — devem estar calibrados</span></h3>
       <div class="grid g2">
@@ -2089,14 +2101,12 @@ PAGES.trenas = async (el, p) => {
         <div class="field"><label>U₁ lupa (expandida, mm)</label><input class="input num" id="tU1" value="0,060"></div>
         <div class="field"><label>U₂ régua (expandida, mm)</label><input class="input num" id="tU2" value="0,007"></div>
         <div class="field"><label>Fator k</label><input class="input num" id="tK" value="2"></div>
-        <div class="field"><label>U combinada (IT item 6)</label><div style="display:flex;gap:6px"><input class="input num" id="tUc" readonly><button class="btn sm" id="tUAll" title="Aplicar em todos os pontos" style="height:34px">Aplicar</button></div></div>
+        <div class="field"><label>U combinada (IT item 6)</label><div style="display:flex;gap:6px"><input class="input num" id="tUc" readonly><button class="btn sm" id="tUAll" title="Aplicar nos pontos abaixo de 1000 mm (a partir de 1000 mm fica 0,065)" style="height:34px">Aplicar &lt; 1000</button></div></div>
       </div></div>
   </div>
   <div class="card" style="margin-top:16px">
     <div class="card-head"><h3>Medições</h3><div class="right"><span class="muted small">A = média de 3 leituras da trena · B = leitura da lupa (− à esquerda, + à direita) · C = régua</span></div></div>
-    <div class="table-wrap"><table class="t" id="tTbl"><thead><tr><th class="num">C · régua (mm)</th><th class="num">Leitura 1</th><th class="num">Leitura 2</th><th class="num">Leitura 3</th><th class="num">A · média</th><th class="num">B · lupa</th><th class="num">D = C + B</th><th class="num">E = A − D</th><th class="num">U (mm)</th><th class="num">|E| + U</th><th>Status</th></tr></thead><tbody>
-    ${PONTOS_TRENA.map((c, k) => `<tr data-k="${k}"><td><input class="input num" data-f="c" value="${c}"></td><td><input class="input num" data-f="l1" inputmode="decimal"></td><td><input class="input num" data-f="l2" inputmode="decimal"></td><td><input class="input num" data-f="l3" inputmode="decimal"></td>
-      <td class="num" data-o="a">—</td><td><input class="input num" data-f="b" value="0" inputmode="decimal"></td><td class="num" data-o="d">—</td><td class="num" data-o="e">—</td><td><input class="input num" data-f="u" value="${nDec(U_PONTOS_PADRAO[k], 3)}"></td><td class="num" data-o="et">—</td><td data-o="st"></td></tr>`).join('')}
+    <div class="table-wrap"><table class="t" id="tTbl"><thead><tr><th>Trecho da escala (mm)</th><th class="num">C · régua (mm)</th><th class="num">Leitura 1</th><th class="num">Leitura 2</th><th class="num">Leitura 3</th><th class="num">A · média</th><th class="num">B · lupa</th><th class="num">D = C + B</th><th class="num">E = A − D</th><th class="num">U (mm)</th><th class="num">|E| + U</th><th>Status</th></tr></thead><tbody>
     </tbody></table></div>
     <div id="tRes" style="margin-top:14px"></div>
   </div>
@@ -2114,10 +2124,21 @@ PAGES.trenas = async (el, p) => {
 
   let trena = null;
   const v = id => $('#' + id, el).value;
+  // monta as linhas de medição conforme a capacidade (mantém o que já foi digitado)
+  const montarLinhas = () => {
+    const ant = {};
+    $$('#tTbl tbody tr', el).forEach(tr => { const c = $('[data-f="c"]', tr).value; ant[c] = Object.fromEntries($$('input', tr).map(i => [i.dataset.f, i.value])); });
+    $('#tTbl tbody', el).innerHTML = pontosTrena(+v('tCap')).map((p, k) => { const o = ant[String(p.c)] || {}; const val = (f, d) => esc(o[f] ?? d);
+      return `<tr data-k="${k}" data-trecho="${p.trecho}" ${p.c > 1000 ? 'style="background:var(--blue-soft)"' : ''}><td class="small" style="white-space:nowrap">${p.trecho}</td><td><input class="input num" data-f="c" value="${val('c', p.c)}"></td><td><input class="input num" data-f="l1" inputmode="decimal" value="${val('l1', '')}"></td><td><input class="input num" data-f="l2" inputmode="decimal" value="${val('l2', '')}"></td><td><input class="input num" data-f="l3" inputmode="decimal" value="${val('l3', '')}"></td>
+      <td class="num" data-o="a">—</td><td><input class="input num" data-f="b" value="${val('b', '0')}" inputmode="decimal"></td><td class="num" data-o="d">—</td><td class="num" data-o="e">—</td><td><input class="input num" data-f="u" value="${val('u', nDec(p.u, 3))}"></td><td class="num" data-o="et">—</td><td data-o="st"></td></tr>`; }).join('');
+    calc();
+  };
   const pick = i => {
     trena = i; if (!i) { $('#tInfo', el).innerHTML = ''; return; }
     $('#tT', el).value = instLabel(i);
     $('#tFreq', el).value = i.freq_meses || 6;
+    const cap = capTrena(i); if (![...$('#tCap', el).options].some(o => +o.value === cap)) $('#tCap', el).insertAdjacentHTML('beforeend', `<option value="${cap}">${cap / 1000} m (até ${cap.toLocaleString('pt-BR')} mm)</option>`);
+    if (+$('#tCap', el).value !== cap) { $('#tCap', el).value = cap; montarLinhas(); }
     $('#tInfo', el).innerHTML = `<div class="alert info" style="margin:6px 0 0">${ic('trenas')}<div><b>${esc(i.faixa || i.descricao)}</b> · ${esc(i.marca || '')} · Responsável: <b>${esc(i.responsavel || '—')}</b> · Última calibração: ${fmtD(i.data_ultima_cal)} (${esc(i.certificado || '—')}) · ${badge(i.status_calibracao)}</div></div>`;
     upVal(); calc();
   };
@@ -2127,7 +2148,7 @@ PAGES.trenas = async (el, p) => {
     const g = f => $(`[data-f="${f}"]`, tr).value;
     const c = num(g('c')), l = [g('l1'), g('l2'), g('l3')], a = media(l), b = num(g('b')) || 0, u = num(g('u'));
     const d = c != null ? c + b : null, e = a != null && d != null ? round(a - d, 4) : null, et = e != null ? round(Math.abs(e) + (u || 0), 4) : null;
-    return { c, l: l.map(num), a: a != null ? round(a, 4) : null, b, d: d != null ? round(d, 4) : null, e, u, et, st: et == null ? null : et <= CA_TRENA + 1e-9 ? 'AP' : 'RP' };
+    return { trecho: tr.dataset.trecho, c, l: l.map(num), a: a != null ? round(a, 4) : null, b, d: d != null ? round(d, 4) : null, e, u, et, st: et == null ? null : et <= CA_TRENA + 1e-9 ? 'AP' : 'RP' };
   });
   const calc = () => {
     const uc = uComb(); $('#tUc', el).value = uc != null ? nDec(uc, 4) : '';
@@ -2146,17 +2167,18 @@ PAGES.trenas = async (el, p) => {
     return ps;
   };
   const padInfo = () => { $('#tRegI', el).innerHTML = infoPadrao(instFromLabel(v('tReg')), v('tData')); $('#tLupI', el).innerHTML = infoPadrao(instFromLabel(v('tLup')), v('tData')); };
-  $('#tT', el).addEventListener('change', () => { const i = instFromLabel(v('tT')); if (i) pick(i); else if (v('tT')) toast('Trena não encontrada.', 'err'); });
+  $('#tT', el).addEventListener('change', () => { const i = instFromLabel(v('tT')); if (i) { if (i !== trena) pick(i); } else if (v('tT')) toast('Trena não encontrada.', 'err'); });
   $('#tT', el).addEventListener('input', () => { const i = instFromLabel(v('tT')); if (i && i !== trena) pick(i); });
   $('#tServ', el).onchange = () => $('#tMotW', el).classList.toggle('hidden', v('tServ') !== 'TROCA DE TRENA');
   $('#tData', el).onchange = () => { upVal(); padInfo(); }; $('#tFreq', el).onchange = upVal;
   ['tReg', 'tLup'].forEach(id => $('#' + id, el).addEventListener('change', padInfo));
   ['tU1', 'tU2', 'tK'].forEach(id => $('#' + id, el).addEventListener('input', calc));
-  $('#tUAll', el).onclick = () => { const uc = uComb(); if (uc == null) return; $$('[data-f="u"]', el).forEach(i => i.value = nDec(round(uc, 3), 3)); calc(); };
+  $('#tUAll', el).onclick = () => { const uc = uComb(); if (uc == null) return; $$('#tTbl tbody tr', el).forEach(tr => { if (num($('[data-f="c"]', tr).value) < 1000) $('[data-f="u"]', tr).value = nDec(round(uc, 3), 3); }); calc(); };
+  $('#tCap', el).onchange = montarLinhas;
   $('#tTbl', el).addEventListener('input', calc);
   // Enter pula para o próximo campo de leitura
   $('#tTbl', el).addEventListener('keydown', e => { if (e.key !== 'Enter') return; e.preventDefault(); const ins = $$('#tTbl input[data-f^="l"]', el); const k = ins.indexOf(e.target); if (k >= 0 && ins[k + 1]) ins[k + 1].focus(); });
-  padInfo(); upVal(); calc();
+  padInfo(); upVal(); montarLinhas();
   if (p.id) pick(S.instById.get(+p.id));
 
   const montar = (numero) => {
@@ -2165,7 +2187,7 @@ PAGES.trenas = async (el, p) => {
     return {
       tipo: 'TRENA', numero, codigo: trena.codigo, faixa: trena.faixa || trena.descricao, marca: trena.marca, responsavel: trena.responsavel,
       servico: v('tServ'), motivo: v('tServ') === 'TROCA DE TRENA' ? v('tMot') : null, data_cal: v('tData'), emissao: v('tEmis'), validade: v('tVal'), freq: +v('tFreq'),
-      local: v('tLocal'), temp: v('tTemp'), divisao: v('tDiv'),
+      local: v('tLocal'), temp: v('tTemp'), tempTol: v('tTol'), divisao: v('tDiv'), capacidade: +v('tCap'),
       padroes: [reg, lup].filter(Boolean).map(i => ({ codigo: i.codigo, descricao: i.descricao.split(' ').slice(0, 2).join(' '), certificado: i.certificado, validade: i.data_proxima_cal })),
       u1: num(v('tU1')), u2: num(v('tU2')), k: num(v('tK')) || 2, U: uComb(),
       inspecao: v('tInsp'), obs: v('tObs').trim(), pontos: ps,
@@ -2175,7 +2197,7 @@ PAGES.trenas = async (el, p) => {
   };
   const validar = () => {
     if (!trena) return 'Selecione a trena.';
-    const ps = pontos(); if (ps.some(x => x.a == null || x.c == null)) return 'Preencha as leituras de todos os 11 pontos.';
+    const ps = pontos(); if (ps.some(x => x.a == null || x.c == null)) return `Preencha as leituras de todos os ${ps.length} pontos (até ${(+v('tCap')).toLocaleString('pt-BR')} mm).`;
     if (ps.some(x => x.u == null)) return 'Informe a incerteza U de todos os pontos.';
     if (v('tServ') === 'TROCA DE TRENA' && !v('tMot')) return 'Informe o motivo da troca.';
     const reg = instFromLabel(v('tReg')), lup = instFromLabel(v('tLup'));
@@ -2217,7 +2239,7 @@ PAGES.trenas = async (el, p) => {
 
 function certTrena(f) {
   const ps = f.pontos || [];
-  return `<div class="cert">
+  return `<div class="cert ${ps.length > 13 ? 'compacto' : ''}">
   <div class="ch"><img src="${LOGO()}"><h1>CERTIFICADO DE CALIBRAÇÃO INTERNA Nº ${esc(String(f.numero || '').replace('-', '/'))}</h1></div>
   <h4>1 - DADOS:</h4>
   <table><tr><td style="width:22%"><b>Cliente:</b></td><td colspan="3">${esc(CONFIG.EMPRESA)}</td></tr>
@@ -2229,14 +2251,14 @@ function certTrena(f) {
   <h4>2 - DATAS:</h4>
   <table><tr><td><b>Emissão do certificado:</b> ${fmtD(f.emissao)}</td><td><b>Data de calibração:</b> ${fmtD(f.data_cal)}</td><td><b>Validade da calibração:</b> ${fmtD(f.validade)}</td></tr></table>
   <h4>3 - INSTRUÇÃO DE TRABALHO CALIBRAÇÃO DE TRENAS: IT 7.1.5 CQ01 · Revisão: 01</h4>
-  <div style="padding:2px 4px">A trena foi verificada comparativamente contra régua graduada próximo à escala e a leitura da indicação efetuada na lupa graduada, simulando a condição real de medição. Foram realizados no mínimo 3 ciclos de medição.</div>
-  <h4>4 - CONDIÇÕES AMBIENTAIS:</h4><div style="padding:2px 4px">Temperatura: ${esc(f.temp)} °C</div>
+  <div style="padding:2px 4px">A trena foi verificada comparativamente contra régua graduada próximo à escala e a leitura da indicação efetuada na lupa graduada, simulando a condição real de medição. Foram realizados no mínimo 3 ciclos de medição.${(f.capacidade || 0) > 1000 ? ` Escala calibrada de 0 a ${Number(f.capacidade).toLocaleString('pt-BR')} mm: até 1000 mm nos pontos da IT e, acima de 1000 mm, em trechos sucessivos de 1000 mm (1000 – 2000, 2000 – 3000 … até a capacidade da trena).` : ''}</div>
+  <h4>4 - CONDIÇÕES AMBIENTAIS:</h4><div style="padding:2px 4px">Temperatura: ${tempTxt(f)}</div>
   <h4>5 - PADRÕES UTILIZADOS:</h4>
   <table><tr><th>Nº Padrão</th><th>Descrição do equipamento</th><th>Nº do certificado</th><th>Data de validade</th></tr>
     ${(f.padroes || []).map(p => `<tr><td>${esc(p.codigo)}</td><td>${esc(p.descricao)}</td><td>${esc(p.certificado || '')}</td><td>${fmtD(p.validade)}</td></tr>`).join('')}</table>
   <h4>6 - RESULTADOS DA CALIBRAÇÃO:</h4>
-  <table><tr><th class="c">Valor verdadeiro (D)<br>mm</th><th class="c">Valor médio das indicações (A)<br>mm</th><th class="c">Erro (E = A − D)<br>mm</th><th class="c">U<br>mm</th><th class="c">K</th><th class="c">Veff</th><th class="c">|E| + U<br>mm</th><th class="c">Critério 0,6 mm<br>Status AP/RP</th></tr>
-    ${ps.map(p => `<tr><td class="c">${n3(p.d)}</td><td class="c">${n3(p.a)}</td><td class="c">${nDec(p.e, 2)}</td><td class="c">${nDec(p.u, 3)}</td><td class="c">${nDec(f.k, 0)}</td><td class="c">Infinito</td><td class="c">${nDec(p.et, 3)}</td><td class="c ${p.st === 'RP' ? 'rp' : 'ok'}">${p.st || ''}</td></tr>`).join('')}</table>
+  <table><tr><th class="c">Trecho da escala<br>mm</th><th class="c">Valor verdadeiro (D)<br>mm</th><th class="c">Valor médio das indicações (A)<br>mm</th><th class="c">Erro (E = A − D)<br>mm</th><th class="c">U<br>mm</th><th class="c">K</th><th class="c">Veff</th><th class="c">|E| + U<br>mm</th><th class="c">Critério 0,6 mm<br>Status AP/RP</th></tr>
+    ${ps.map(p => `<tr><td class="c">${esc(p.trecho || '0 – 1000')}</td><td class="c">${n3(p.d)}</td><td class="c">${n3(p.a)}</td><td class="c">${nDec(p.e, 2)}</td><td class="c">${nDec(p.u, 3)}</td><td class="c">${nDec(f.k, 0)}</td><td class="c">Infinito</td><td class="c">${nDec(p.et, 3)}</td><td class="c ${p.st === 'RP' ? 'rp' : 'ok'}">${p.st || ''}</td></tr>`).join('')}</table>
   <div style="margin-top:6px;padding:6px;border:1px solid #000;text-align:center;font-size:12px"><b>RESULTADO FINAL: <span class="${f.resultado === 'REPROVADO' ? 'rp' : ''}">${esc(f.resultado)}</span></b>${f.pior ? ` — maior |E| + U = ${nDec(f.pior.et, 3)} mm` : ''}</div>
   <h4>7 - INSPEÇÃO VISUAL:</h4><div style="padding:2px 4px">${esc(f.inspecao || '')}${f.obs ? '<br>' + esc(f.obs) : ''}</div>
   <h4>8 - OBSERVAÇÕES:</h4>
@@ -2270,7 +2292,7 @@ PAGES.furos = async (el, p) => {
         <div class="field"><label>Data da calibração *</label><input class="input" type="date" id="fData" value="${hojeISO()}"></div>
         <div class="field"><label>Frequência (meses)</label><input class="input" type="number" id="fFreq" value="6"></div>
         <div class="field"><label>Validade</label><input class="input" type="date" id="fVal"></div>
-        <div class="field"><label>Temperatura (°C, opcional)</label><input class="input num" id="fTemp" value="20"></div>
+        <div class="field"><label>Temperatura (°C)</label><div style="display:flex;gap:6px;align-items:center"><input class="input num" id="fTemp" value="20,0"><span class="muted">±</span><input class="input num" id="fTol" value="1,0" style="max-width:80px" title="Tolerância (°C)"></div></div>
       </div>
     </div>
     <div class="card" style="margin:0"><h3>Instrumento de referência <span class="sub">IT item 3 e 4.3</span></h3>
@@ -2335,7 +2357,7 @@ PAGES.furos = async (el, p) => {
   if (p.id) pick(S.instById.get(+p.id));
 
   const montar = numero => { const ps = calc(), mic = instFromLabel(v('fMic')); const pior = ps.filter(x => x.et != null).reduce((m, x) => !m || x.et > m.et ? x : m, null);
-    return { tipo: 'FURO', numero, codigo: cal.codigo, descricao: cal.descricao, faixa: FAIXAS_FURO[v('fFx')].nome, data_cal: v('fData'), validade: v('fVal'), freq: +v('fFreq'), temp: v('fTemp'),
+    return { tipo: 'FURO', numero, codigo: cal.codigo, descricao: cal.descricao, faixa: FAIXAS_FURO[v('fFx')].nome, data_cal: v('fData'), validade: v('fVal'), freq: +v('fFreq'), temp: v('fTemp'), tempTol: v('fTol'),
       micrometro: mic ? { codigo: mic.codigo, descricao: mic.descricao, certificado: mic.certificado, validade: mic.data_proxima_cal } : null, U: num(v('fU')),
       inspecao: v('fInsp'), obs: v('fObs').trim(), pontos: ps, pior, resultado: ps.some(x => x.st === 'RP') ? 'REPROVADO' : 'APROVADO',
       executante: v('fExe'), signatario: v('fSig'), emitido_por: S.perfil.nome, emitido_em: new Date().toISOString() }; };
@@ -2381,7 +2403,7 @@ function certFuro(f) {
     <tr><td><b>Descrição:</b></td><td colspan="3">${esc(f.descricao || '')}</td></tr>
     <tr><td><b>Faixa de medição:</b></td><td colspan="3">${esc(f.faixa)}</td></tr></table>
   <h4>2 - DATAS:</h4>
-  <table><tr><td><b>Data da calibração:</b> ${fmtD(f.data_cal)}</td><td><b>Emissão:</b> ${fmtD((f.emitido_em || '').slice(0, 10))}</td><td><b>Validade:</b> ${fmtD(f.validade)}</td>${f.temp ? `<td><b>Temperatura:</b> ${esc(f.temp)} °C</td>` : ''}</tr></table>
+  <table><tr><td><b>Data da calibração:</b> ${fmtD(f.data_cal)}</td><td><b>Emissão:</b> ${fmtD((f.emitido_em || '').slice(0, 10))}</td><td><b>Validade:</b> ${fmtD(f.validade)}</td>${f.temp ? `<td><b>Temperatura:</b> ${tempTxt(f)}</td>` : ''}</tr></table>
   <h4>3 - PROCEDIMENTO: IT 7.1.5 CQ 03 - Calibração interna de calibradores de furo · Revisão: 00</h4>
   <div style="padding:2px 4px">O calibrador foi posicionado entre as faces de medição do micrômetro externo, garantindo o correto contato entre as superfícies. Foram realizadas 3 medições em cada ponto de calibração e registrada a média.</div>
   <h4>4 - INSTRUMENTO DE REFERÊNCIA:</h4>
