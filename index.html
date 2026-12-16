@@ -359,7 +359,7 @@ table.t{width:100%;border-collapse:collapse;font-size:13px}
 'use strict';
 
 /* ---------- CONFIGURAÇÃO (dados do seu projeto Supabase) ---------- */
-const VERSAO = '1.24 · 15/12/2026';
+const VERSAO = '1.25 · 16/12/2026';
 const CONFIG = {
   SUPABASE_URL: 'https://dsrxrwdmejseboiecpxr.supabase.co',
   SUPABASE_KEY: 'sb_publishable_xvYAhqkqScPH1DR9isleMA_p7kvMFuP',
@@ -1803,7 +1803,10 @@ function lerTabela(linhas) {
   const virg = (txt.match(/\d,\d/g) || []).length, pto = (txt.match(/\d\.\d/g) || []).length;
   const decPonto = virg === 0 && pto > 0;   // vírgula decimal presente → ponto é separador de milhar (ex.: 6.000 Kg e 0,289 Kg)
   const numDoc = s => { s = s.replace(/[−–]/, '-'); s = decPonto ? s.replace(/,/g, '') : s.replace(/\.(?=\d{3}(\D|$))/g, '').replace(',', '.'); const v = parseFloat(s); return isNaN(v) ? null : v; };
-  const pontos = []; let secao = '', unid = '', uDepoisK = false, temK = null, neffDepoisK = false, soErro = false;
+  const pontos = []; let secao = '', unid = '', uDepoisK = false, temK = null, neffDepoisK = false, soErro = false, temErro = true;
+  // incerteza única no rodapé da tabela (ex.: "U = 0,070, com k = 2,00 e veff = ∞")
+  const mUg = txt.match(/(?:^|\s)U\s*=\s*(\d+[.,]\d+)\s*(?:mm)?\s*,?\s*com\s*k/i);
+  const uGlobal = mUg ? numDoc(mUg[1]) : null;
   for (const l of alvo) {
     const T = norm(l.t);
     const ms = l.t.match(/TABELA\s+DE\s+RESULTADOS?\s*[-–:]\s*(.+)/i) || l.t.match(/^Faixa\s*:\s*(.+)/i);
@@ -1817,10 +1820,12 @@ function lerTabela(linhas) {
       const pk = T.search(/(^|\s)K(\s|$)/), pu = T.search(/(^|\s)U(\s|$)/), pn = T.search(/NEFF|VEFF|N EFF/);
       uDepoisK = temK && pu >= 0 && pk >= 0 && pu > pk;
       neffDepoisK = temK && pk >= 0 && pn > pk;
-      soErro = /(^|\s)(ERRO|ERROR|CORRECAO)(\s|$)/.test(T) && !/NOMINAL|MEDIDO|(^|\s)(VC|VI|VR)(\s|$)|ENCONTRADO|INDICA|PADRAO|CARGA|V\.V\./.test(T);
+      soErro = /(^|\s)(ERRO|ERROR|CORRECAO)(\s|$)/.test(T) && !/NOMINAL|MEDIDO|(^|\s)(VC|VI|VR|VV)(\s|$)|ENCONTRADO|INDICA|PADRAO|CARGA|V\.V\./.test(T);
+      temErro = /ERRO|ERROR|CORRECAO/.test(T);
     }
     if (!/\d/.test(l.t)) { const un = [...l.t.matchAll(UNIDADES)].pop(); if (un) unid = normUn(un[1]); continue; }
     if (/\d{1,2}\/\d{1,2}\/\d{2,4}|[a-z]{3,}\/\d{4}|\bn\.\s*\d|N[º°]\s*\d|^\s*\d+\s*-\s*\D/i.test(l.t)) continue;   // datas, nº, títulos
+    if (/^\s*U\s*=/i.test(l.t)) continue;                                                 // linha da incerteza única
     let lt = l.t.replace(/\([^()]*\p{L}[^()]*\)/gu, ' '), angular = false;
     // "-0° 13'" / "240° 30'" / "0° 5' 30\"" → graus decimais (ex.: -0,216667)
     lt = lt.replace(/([-−–]?)\s*(\d+)\s*°\s*(?:(\d+(?:[.,]\d+)?)\s*['’′])?\s*(?:(\d+(?:[.,]\d+)?)\s*(?:["”″]|''))?/g, (m, sg, g, mi, se) => {
@@ -1832,7 +1837,26 @@ function lerTabela(linhas) {
     const toks = lt.match(/[-−–]?\d+(?:[.,]\d+)*/g); if (!toks) continue;
     const nums = toks.map(numDoc).filter(v => v != null);
     if (nums.length < 3) continue;
-    const unLinha = [...l.t.matchAll(UNIDADES)].pop();
+    if (uGlobal != null && temK === false) {
+      const grupos = [];
+      for (const tam of [4, 3]) {
+        if (nums.length % tam) continue;
+        const gs = []; let ok = true;
+        for (let g = 0; g < nums.length; g += tam) {
+          const [nom, med, er] = tam === 4 ? nums.slice(g + 1, g + 4) : nums.slice(g, g + 3);
+          if (Math.abs((med - nom) - er) > Math.max(0.0015, Math.abs(er) * 0.02)) { ok = false; break; }
+          gs.push({ nom, er, item: tam === 4 ? nums[g] : null });
+        }
+        if (ok && gs.length) { grupos.push(...gs); break; }
+      }
+      if (grupos.length) {
+        const unG = [...l.t.matchAll(UNIDADES)].pop();
+        grupos.forEach((g, n) => pontos.push({ linha: l.t + '#' + n, desc: [secao, grupos.length > 1 ? (n === 0 ? 'bloco 1' : 'bloco ' + (n + 1)) : '', g.item != null ? 'item ' + g.item : ''].filter(Boolean).join(' · '),
+          nominal: g.nom, err: Math.abs(g.er), u: uGlobal, k: null, unid: unG ? normUn(unG[1]) : unid, et: round(Math.abs(g.er) + uGlobal, 6), suspeito: false }));
+        continue;
+      }
+    }
+    const unLinha = [...l.t.replace(/^\s*[A-Z]{1,3}\s+(?=[-−–]?\d)/, '').matchAll(UNIDADES)].pop();
     const unidP = angular ? '°' : unLinha ? normUn(unLinha[1]) : unid;
     let err = null, u = null, k = null, nominal = null;
     // k = fator de abrangência (1,6 a 3,6) entre os dois últimos números
@@ -1842,7 +1866,11 @@ function lerTabela(linhas) {
       const i = /(∞|infinito)[^\d]*$/i.test(l.t) ? nums.length - 1 : nums.length - 2;
       if (i >= 1 && nums[i] >= 1.6 && nums[i] <= 6) kIdx = i;
     } else if (temK !== false) for (const i of [nums.length - 1, nums.length - 2]) if (i >= 1 && nums[i] >= 1.6 && nums[i] <= 3.6) { kIdx = i; break; }
-    if (kIdx >= 1 && uDepoisK && kIdx + 1 < nums.length) { k = nums[kIdx]; u = nums[kIdx + 1]; err = nums[kIdx - 1]; if (kIdx >= 3) nominal = nums[0]; }
+    if (kIdx >= 1 && uDepoisK && kIdx + 1 < nums.length) {
+      k = nums[kIdx]; u = nums[kIdx + 1];
+      if (!temErro && kIdx >= 2) { err = round(nums[kIdx - 1] - nums[kIdx - 2], 6); nominal = nums[kIdx - 2]; }   // VV | Média | K | Veff | U
+      else { err = nums[kIdx - 1]; if (kIdx >= 3) nominal = nums[0]; }
+    }
     else if (kIdx >= 2) {
       k = nums[kIdx]; u = nums[kIdx - 1];
       if (soErro) err = nums[kIdx - 2];                  // ITEM | ERRO | U | k
